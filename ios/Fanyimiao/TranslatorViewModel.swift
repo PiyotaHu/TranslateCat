@@ -134,9 +134,15 @@ final class TranslatorViewModel: ObservableObject, AliyunTranslatorDelegate {
         releaseTask = Task { [weak self] in
             let silence = Data(count: 1280) // 40 ms PCM16 silence
             for _ in 0..<9 {
+                guard !Task.isCancelled else { return }
                 self?.outboundClient?.sendAudioChunk(silence)
-                try? await Task.sleep(nanoseconds: 30_000_000)
+                do {
+                    try await Task.sleep(nanoseconds: 30_000_000)
+                } catch {
+                    return
+                }
             }
+            guard !Task.isCancelled else { return }
             // Return to listening top card WITHOUT flushing outbound DE/EN TTS playback
             self?.activeDirection = .themToMe
             self?.isListeningThem = true
@@ -182,7 +188,7 @@ final class TranslatorViewModel: ObservableObject, AliyunTranslatorDelegate {
             },
             onError: { [weak self] msg in
                 Task { @MainActor in self?.connectionError = msg }
-            },
+            }
         )
     }
 

@@ -64,7 +64,7 @@ private struct ThemGlassCard: View {
                     LiveVolumeWaveform(active: vm.isListeningThem, bars: vm.waveBars, maxBarHeight: 36)
                     CircleGlassButton(
                         systemName: vm.isListeningThem ? "pause.fill" : "play.fill",
-                        tint: vm.isListeningThem ? Color(hex: 0x2B7DE9) : Color(hex: 0x18365A).opacity(0.65),
+                        tint: vm.isListeningThem ? Color(hex: 0x2B7DE9) : Color(hex: 0x18365A).opacity(0.65)
                     ) {
                         vm.toggleListenThem()
                     }
@@ -179,7 +179,7 @@ private struct MeGlassCard: View {
                                     ? [Color(hex: 0x42A2FF), Color(hex: 0x155AD1)]
                                     : [Color(hex: 0x55B0FA), Color(hex: 0x2B7DE9)],
                                 startPoint: .topLeading,
-                                endPoint: .bottomTrailing,
+                                endPoint: .bottomTrailing
                             )
                         )
                         .frame(width: 70, height: 70)
@@ -294,7 +294,7 @@ private struct LiquidGlassCard: ViewModifier {
                         Color(hex: 0xDEF1FF).opacity(0.46),
                     ],
                     startPoint: .topLeading,
-                    endPoint: .bottomTrailing,
+                    endPoint: .bottomTrailing
                 ),
                 in: RoundedRectangle(cornerRadius: 30, style: .continuous)
             )
@@ -304,7 +304,7 @@ private struct LiquidGlassCard: ViewModifier {
                         LinearGradient(
                             colors: [.white.opacity(0.85), .white.opacity(0.38), Color(hex: 0x80BAF0).opacity(0.34)],
                             startPoint: .topLeading,
-                            endPoint: .bottomTrailing,
+                            endPoint: .bottomTrailing
                         ),
                         lineWidth: 1
                     )
@@ -318,7 +318,7 @@ private struct AmbientIceBackground: View {
         LinearGradient(
             colors: [Color(hex: 0xEEF6FF), Color(hex: 0xD7ECFF), Color(hex: 0xCFE6FF)],
             startPoint: .top,
-            endPoint: .bottom,
+            endPoint: .bottom
         )
         .overlay(
             GeometryReader { geo in
@@ -343,7 +343,7 @@ extension Color {
         self.init(
             red: Double((hex >> 16) & 0xFF) / 255.0,
             green: Double((hex >> 8) & 0xFF) / 255.0,
-            blue: Double(hex & 0xFF) / 255.0,
+            blue: Double(hex & 0xFF) / 255.0
         )
     }
 }

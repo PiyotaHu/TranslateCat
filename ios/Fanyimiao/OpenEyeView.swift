@@ -28,7 +28,7 @@ struct OpenEyeView: View {
                         x: block.normRect.minX * geo.size.width,
                         y: block.normRect.minY * geo.size.height,
                         width: block.normRect.width * geo.size.width,
-                        height: block.normRect.height * geo.size.height,
+                        height: block.normRect.height * geo.size.height
                     )
                     Text(block.translated)
                         .font(.system(size: max(12, min(28, rect.height * 0.42)), weight: .bold))
@@ -260,7 +260,7 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
             x: prev.minX + (next.minX - prev.minX) * alpha,
             y: prev.minY + (next.minY - prev.minY) * alpha,
             width: prev.width + (next.width - prev.width) * alpha,
-            height: prev.height + (next.height - prev.height) * alpha,
+            height: prev.height + (next.height - prev.height) * alpha
         )
     }
 }

@@ -1,0 +1,5 @@
+// Optional local secrets override (gitignored).
+// Missing file is silently ignored so public GitHub builds still succeed.
+DEFAULT_DASHSCOPE_API_KEY =
+DEFAULT_DASHSCOPE_BASE_URL =
+#include? "Secrets.xcconfig"

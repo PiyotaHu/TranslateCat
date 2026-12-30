@@ -1,5 +1,6 @@
 # Secrets & local machine config
 local.properties
+ios/Secrets.xcconfig
 *.keystore
 *.jks
 .env

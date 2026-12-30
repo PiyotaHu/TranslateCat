@@ -1,0 +1,105 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build Android APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK artifact
+        run: |
+          TAG="${GITHUB_REF_NAME:-main}"
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/TranslateCat-${TAG}-android.apk"
+          ls -lh dist/
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android/dist/*.apk
+
+  ios:
+    name: Verify iOS Build
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build iOS app (unsigned simulator check)
+        run: |
+          xcodebuild \
+            -project Fanyimiao.xcodeproj \
+            -scheme Fanyimiao \
+            -sdk iphonesimulator \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+  release:
+    name: Publish GitHub Release
+    needs: [android, ios]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "翻译喵 TranslateCat ${{ github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            ## 翻译喵 TranslateCat ${{ github.ref_name }}
+
+            - 🎨 全新 **3D 软萌橘猫 + 三肉垫猫爪 `DE` 气泡** 应用图标（毛玻璃德国三色背景）
+            - ⚡ 双向实时语音翻译（`fun-asr-realtime` + `qwen-mt-flash` + `qwen3-tts-flash-realtime`）
+            - 👁️ 开眼模式实景 AR 翻译（Android ML Kit / iOS Vision）
+            - 🔒 **无内置密钥**：安装后请在 App 右上角「设置」中填写自己的阿里云百炼 DashScope API Key。
+
+            ### 下载与安装
+            - **Android**：下载下方 `.apk` 直接安装（支持 Android 8.0+）
+            - **iOS**：因 Apple 真机签名限制，请拉取源码后用 Xcode 打开 `ios/`（支持 `xcodegen generate`）选择自己的 Apple ID 签名装机。
+          files: release-assets/*.apk
