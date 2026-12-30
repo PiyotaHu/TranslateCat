@@ -1,0 +1,21 @@
+[package]
+name = "muxiva-translator-jni"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[lib]
+name = "muxiva_translator_jni"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# Pin to the real PiyotaHu/muxiva runtime crates (or switch to local path during dev).
+muxiva-types = { git = "https://github.com/PiyotaHu/muxiva.git" }
+muxiva-core = { git = "https://github.com/PiyotaHu/muxiva.git" }
+muxiva-graph-json = { git = "https://github.com/PiyotaHu/muxiva.git" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

@@ -1,0 +1,24 @@
+# Secrets & local machine config
+local.properties
+*.keystore
+*.jks
+.env
+.env.*
+
+# Build outputs
+*.apk
+*.aab
+*.ipa
+build/
+.gradle/
+android/.idea/
+android/app/build/
+ios/build/
+ios/DerivedData/
+ios/*.xcodeproj/
+ios/*.xcworkspace/
+
+# OS / misc
+.DS_Store
+__pycache__/
+*.pyc

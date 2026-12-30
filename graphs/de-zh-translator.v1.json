@@ -1,0 +1,155 @@
+{
+  "version": "muxiva.graph/v1",
+  "graph_id": "de-zh-bidirectional-translator",
+  "nodes": [
+    {
+      "id": "mic-in",
+      "node_type": "mobile.audio_source",
+      "language": "rust",
+      "factory_version": "1.0.0",
+      "node_config": {
+        "sample_rate_hz": 16000,
+        "channels": 1,
+        "sample_format": "pcm_s16le",
+        "aec_mode": "voice_communication"
+      }
+    },
+    {
+      "id": "audio-gate",
+      "node_type": "translator.audio_gate",
+      "language": "rust",
+      "factory_version": "1.0.0",
+      "node_config": {
+        "half_duplex_guard_ms": 250,
+        "default_direction": "them_to_me"
+      }
+    },
+    {
+      "id": "qwen-inbound",
+      "node_type": "qwen.livetranslate_realtime",
+      "language": "rust",
+      "factory_version": "1.0.0",
+      "node_config": {
+        "model": "qwen3.8-livetranslate-flash-realtime",
+        "target_language": "zh",
+        "default_output_modalities": ["text"],
+        "chunk_ms": 100
+      }
+    },
+    {
+      "id": "qwen-outbound",
+      "node_type": "qwen.livetranslate_realtime",
+      "language": "rust",
+      "factory_version": "1.0.0",
+      "node_config": {
+        "model": "qwen3.8-livetranslate-flash-realtime",
+        "target_language": "de",
+        "default_output_modalities": ["text", "audio"],
+        "chunk_ms": 100
+      }
+    },
+    {
+      "id": "turn-fence",
+      "node_type": "translator.turn_fence",
+      "language": "rust",
+      "factory_version": "1.0.0",
+      "node_config": {
+        "barge_in_cancels_playback": true,
+        "discard_stale_generations": true
+      }
+    },
+    {
+      "id": "subtitle-sink",
+      "node_type": "mobile.subtitle_sink",
+      "language": "rust",
+      "factory_version": "1.0.0",
+      "node_config": {
+        "inbound_always_visible": true
+      }
+    },
+    {
+      "id": "speaker-out",
+      "node_type": "mobile.audio_sink",
+      "language": "rust",
+      "factory_version": "1.0.0",
+      "node_config": {
+        "sample_rate_hz": 24000,
+        "channels": 1,
+        "sample_format": "pcm_s16le",
+        "play_inbound_zh_default": false
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "mic-to-gate",
+      "from": { "node_id": "mic-in", "port": "audio_out" },
+      "to": { "node_id": "audio-gate", "port": "audio_in" },
+      "frame_type": "audio",
+      "queue_policy": { "capacity": 24, "overflow": "drop_oldest" }
+    },
+    {
+      "id": "gate-to-inbound",
+      "from": { "node_id": "audio-gate", "port": "inbound_audio_out" },
+      "to": { "node_id": "qwen-inbound", "port": "audio_in" },
+      "frame_type": "audio",
+      "queue_policy": { "capacity": 24, "overflow": "drop_oldest" }
+    },
+    {
+      "id": "gate-to-outbound",
+      "from": { "node_id": "audio-gate", "port": "outbound_audio_out" },
+      "to": { "node_id": "qwen-outbound", "port": "audio_in" },
+      "frame_type": "audio",
+      "queue_policy": { "capacity": 24, "overflow": "drop_oldest" }
+    },
+    {
+      "id": "inbound-text-to-fence",
+      "from": { "node_id": "qwen-inbound", "port": "text_out" },
+      "to": { "node_id": "turn-fence", "port": "inbound_text_in" },
+      "frame_type": "text",
+      "queue_policy": { "capacity": 64, "overflow": "block" }
+    },
+    {
+      "id": "outbound-text-to-fence",
+      "from": { "node_id": "qwen-outbound", "port": "text_out" },
+      "to": { "node_id": "turn-fence", "port": "outbound_text_in" },
+      "frame_type": "text",
+      "queue_policy": { "capacity": 64, "overflow": "block" }
+    },
+    {
+      "id": "inbound-audio-to-fence",
+      "from": { "node_id": "qwen-inbound", "port": "audio_out" },
+      "to": { "node_id": "turn-fence", "port": "inbound_audio_in" },
+      "frame_type": "audio",
+      "queue_policy": { "capacity": 32, "overflow": "drop_oldest" }
+    },
+    {
+      "id": "outbound-audio-to-fence",
+      "from": { "node_id": "qwen-outbound", "port": "audio_out" },
+      "to": { "node_id": "turn-fence", "port": "outbound_audio_in" },
+      "frame_type": "audio",
+      "queue_policy": { "capacity": 32, "overflow": "drop_oldest" }
+    },
+    {
+      "id": "fence-to-subtitles",
+      "from": { "node_id": "turn-fence", "port": "text_out" },
+      "to": { "node_id": "subtitle-sink", "port": "text_in" },
+      "frame_type": "text",
+      "queue_policy": { "capacity": 64, "overflow": "block" }
+    },
+    {
+      "id": "fence-to-speaker",
+      "from": { "node_id": "turn-fence", "port": "audio_out" },
+      "to": { "node_id": "speaker-out", "port": "audio_in" },
+      "frame_type": "audio",
+      "queue_policy": { "capacity": 32, "overflow": "drop_oldest" }
+    },
+    {
+      "id": "fence-signal-to-gate",
+      "from": { "node_id": "turn-fence", "port": "signal_out" },
+      "to": { "node_id": "audio-gate", "port": "signal_in" },
+      "frame_type": "signal",
+      "queue_policy": { "capacity": 16, "overflow": "drop_oldest" }
+    }
+  ]
+}
