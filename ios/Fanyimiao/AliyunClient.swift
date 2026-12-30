@@ -26,6 +26,7 @@ final class AliyunClient {
     private var asrTask: URLSessionWebSocketTask?
     private var ttsTask: URLSessionWebSocketTask?
     private var asrReady = false
+    private var asrConnecting = false
     private var ttsReady = false
     private var manuallyClosed = false
     private var taskId = ""
@@ -46,6 +47,8 @@ final class AliyunClient {
     func connect() {
         disconnect()
         manuallyClosed = false
+        asrConnecting = true
+        lastReconnect = Date()
         Task.detached { [weak self] in await self?.prewarmMT() }
         if direction == .meToThem {
             ensureTTSSocket()
@@ -88,7 +91,7 @@ final class AliyunClient {
     func sendAudioChunk(_ pcm16k: Data) {
         guard !pcm16k.isEmpty else { return }
         guard let ws = asrTask, asrReady else {
-            if !manuallyClosed && Date().timeIntervalSince(lastReconnect) > 1.5 {
+            if !manuallyClosed && !asrConnecting && asrTask == nil && Date().timeIntervalSince(lastReconnect) > 1.5 {
                 lastReconnect = Date()
                 connect()
             }
@@ -104,36 +107,43 @@ final class AliyunClient {
     }
 
     func disconnect() {
+        let wasReady = asrReady
+        let oldWs = asrTask
         manuallyClosed = true
         asrReady = false
+        asrConnecting = false
         ttsReady = false
+        asrTask = nil
         cancelActive()
-        if let ws = asrTask {
-            let finish: [String: Any] = [
-                "header": ["action": "finish-task", "task_id": taskId, "streaming": "duplex"],
-                "payload": ["input": [:] as [String: Any]],
-            ]
-            sendJSON(ws, finish)
+        if let ws = oldWs {
+            if wasReady {
+                let finish: [String: Any] = [
+                    "header": ["action": "finish-task", "task_id": taskId, "streaming": "duplex"],
+                    "payload": ["input": [:] as [String: Any]],
+                ]
+                sendJSON(ws, finish)
+            }
             ws.cancel(with: .normalClosure, reason: nil)
         }
-        asrTask = nil
         ttsTask?.cancel(with: .normalClosure, reason: nil)
         ttsTask = nil
     }
 
     private func receiveLoop(_ ws: URLSessionWebSocketTask) {
         ws.receive { [weak self] result in
-            guard let self else { return }
+            guard let self, self.asrTask === ws else { return }
             switch result {
             case .success(let message):
                 if case .string(let text) = message {
-                    self.handleASREvent(text)
+                    self.handleASREvent(ws, text)
                 }
                 if self.asrTask === ws {
                     self.receiveLoop(ws)
                 }
             case .failure(let error):
                 self.asrReady = false
+                self.asrConnecting = false
+                self.asrTask = nil
                 if !self.manuallyClosed {
                     self.delegate?.onError("ASR 连接中断：\(error.localizedDescription)")
                 }
@@ -141,7 +151,8 @@ final class AliyunClient {
         }
     }
 
-    private func handleASREvent(_ raw: String) {
+    private func handleASREvent(_ ws: URLSessionWebSocketTask, _ raw: String) {
+        guard self.asrTask === ws else { return }
         guard let data = raw.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let header = json["header"] as? [String: Any],
@@ -150,6 +161,7 @@ final class AliyunClient {
 
         switch event {
         case "task-started":
+            asrConnecting = false
             asrReady = true
         case "result-generated":
             guard let payload = json["payload"] as? [String: Any],
@@ -161,11 +173,14 @@ final class AliyunClient {
             let isEnd = (sentence["sentence_end"] as? Bool) ?? false
             if isEnd {
                 lastPreviewText = ""
+                // Skip 1-char / digit-only noise clicks (e.g., "7", ".") so they don't trigger MT 400 errors
+                guard text.count >= 2, text.contains(where: { $0.isLetter }) else { return }
                 delegate?.onSourceTranscript(direction: direction, text: text, isFinal: true)
                 Task.detached { [weak self] in
                     await self?.streamTranslate(text, isFinal: true)
                 }
             } else {
+                guard text.contains(where: { $0.isLetter }) else { return }
                 delegate?.onSourceTranscript(direction: direction, text: text, isFinal: false)
                 let now = Date()
                 if text.count >= 2 && (text.count - lastPreviewText.count >= 2 || now.timeIntervalSince(lastPreviewMs) >= 0.28) {
@@ -178,11 +193,15 @@ final class AliyunClient {
             }
         case "task-finished":
             asrReady = false
+            asrConnecting = false
             asrTask = nil
         case "task-failed":
             asrReady = false
+            asrConnecting = false
             asrTask = nil
-            delegate?.onError("ASR 错误：\(header["error_message"] as? String ?? "识别失败")")
+            if !manuallyClosed {
+                delegate?.onError("ASR 错误：\(header["error_message"] as? String ?? "识别失败")")
+            }
         default:
             break
         }
@@ -213,7 +232,10 @@ final class AliyunClient {
         do {
             let (bytes, response) = try await session.bytes(for: req)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                if isFinal { delegate?.onError("翻译请求失败") }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                if isFinal && sourceText.count >= 3 && code != 400 {
+                    delegate?.onError("翻译请求失败 (HTTP \(code))")
+                }
                 return
             }
             for try await line in bytes.lines {

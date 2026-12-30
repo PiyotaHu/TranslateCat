@@ -14,6 +14,7 @@ import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -25,6 +26,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -122,6 +125,9 @@ fun OpenEyeScreen(
 
     var refineLoading by remember { mutableStateOf(false) }
     var refinedText by remember { mutableStateOf<String?>(null) }
+    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var zoomRatio by remember { mutableStateOf(1f) }
+    var maxZoom by remember { mutableStateOf(6f) }
 
     val translator = remember { OpenEyeTranslator() }
     val recognizer = remember { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
@@ -148,7 +154,17 @@ fun OpenEyeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .onSizeChanged { viewSize = it },
+            .onSizeChanged { viewSize = it }
+            .pointerInput(cameraRef) {
+                detectTransformGestures { _, _, zoom, _ ->
+                    val cam = cameraRef ?: return@detectTransformGestures
+                    if (zoom != 1f) {
+                        val next = (zoomRatio * zoom).coerceIn(1f, maxZoom)
+                        zoomRatio = next
+                        cam.cameraControl.setZoomRatio(next)
+                    }
+                }
+            },
     ) {
         if (hasCameraPermission) {
             AndroidView(
@@ -211,12 +227,16 @@ fun OpenEyeScreen(
 
                         runCatching {
                             cameraProvider.unbindAll()
-                            cameraProvider.bindToLifecycle(
+                            val cam = cameraProvider.bindToLifecycle(
                                 lifecycleOwner,
                                 CameraSelector.DEFAULT_BACK_CAMERA,
                                 preview,
                                 analysis,
                             )
+                            cameraRef = cam
+                            cam.cameraInfo.zoomState.value?.let { zs ->
+                                maxZoom = zs.maxZoomRatio.coerceAtMost(6f)
+                            }
                         }
                     }, ContextCompat.getMainExecutor(ctx))
                     previewView
@@ -355,14 +375,54 @@ fun OpenEyeScreen(
             }
         }
 
-        // Optional bottom HD Refine shutter (`qwen3-vl-plus`)
-        Box(
+        // Bottom compact zoom pill (1× / 2× / 3×) + optional HD Refine shutter (`qwen3-vl-plus`)
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 26.dp),
-            contentAlignment = Alignment.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Row(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0x66142840))
+                    .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(999.dp))
+                    .padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                listOf(1f, 2f, 3f).forEach { preset ->
+                    val selected = abs(zoomRatio - preset) < 0.25f
+                    val label = if (selected && abs(zoomRatio - preset) >= 0.08f) {
+                        String.format("%.1f×", zoomRatio)
+                    } else {
+                        String.format("%.0f×", preset)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) GlassColors.AccentBlue else Color.Transparent)
+                            .clickable {
+                                val next = preset.coerceAtMost(maxZoom)
+                                zoomRatio = next
+                                cameraRef?.cameraControl?.setZoomRatio(next)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
             if (refineLoading) {
                 CircularProgressIndicator(
                     color = Color.White,

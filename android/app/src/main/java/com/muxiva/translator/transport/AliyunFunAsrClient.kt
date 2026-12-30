@@ -57,6 +57,9 @@ class AliyunFunAsrClient(
     private var asrReady = false
 
     @Volatile
+    private var asrConnecting = false
+
+    @Volatile
     private var ttsReady = false
 
     private val prewarmed = AtomicBoolean(false)
@@ -74,6 +77,8 @@ class AliyunFunAsrClient(
     fun connect() {
         disconnect()
         manuallyClosed = false
+        asrConnecting = true
+        lastReconnectMs.set(System.currentTimeMillis())
         if (prewarmed.compareAndSet(false, true)) {
             scope.launch(Dispatchers.IO) { prewarmMtConnection() }
         }
@@ -127,16 +132,25 @@ class AliyunFunAsrClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handleEvent(text)
+                if (webSocket !== asrSocket) return
+                handleEvent(webSocket, text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== asrSocket) return
                 asrReady = false
-                callbacks.onError("ASR 连接失败：${t.message ?: "请检查网络/Key"}")
+                asrConnecting = false
+                asrSocket = null
+                if (!manuallyClosed) {
+                    callbacks.onError("ASR 连接失败：${t.message ?: "请检查网络/Key"}")
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== asrSocket) return
                 asrReady = false
+                asrConnecting = false
+                asrSocket = null
             }
         })
     }
@@ -145,8 +159,8 @@ class AliyunFunAsrClient(
         if (pcm16k.isEmpty()) return
         val ws = asrSocket
         if (ws == null || !asrReady) {
-            // Self-heal transparently if server closed the task while idle or in Open-Eye mode
-            if (!manuallyClosed) {
+            // Self-heal transparently ONLY if no connection attempt is currently in flight
+            if (!manuallyClosed && !asrConnecting && ws == null) {
                 val now = System.currentTimeMillis()
                 val last = lastReconnectMs.get()
                 if (now - last >= 1500L && lastReconnectMs.compareAndSet(last, now)) {
@@ -165,38 +179,45 @@ class AliyunFunAsrClient(
     }
 
     fun disconnect() {
+        val wasReady = asrReady
+        val oldSocket = asrSocket
         manuallyClosed = true
         asrReady = false
+        asrConnecting = false
         ttsReady = false
+        asrSocket = null
         previewJob?.cancel()
         streamGen.incrementAndGet()
-        asrSocket?.let { ws ->
-            runCatching {
-                ws.send(
-                    JSONObject()
-                        .put(
-                            "header",
-                            JSONObject()
-                                .put("action", "finish-task")
-                                .put("task_id", taskId)
-                                .put("streaming", "duplex"),
-                        )
-                        .put("payload", JSONObject().put("input", JSONObject()))
-                        .toString(),
-                )
+        oldSocket?.let { ws ->
+            if (wasReady) {
+                runCatching {
+                    ws.send(
+                        JSONObject()
+                            .put(
+                                "header",
+                                JSONObject()
+                                    .put("action", "finish-task")
+                                    .put("task_id", taskId)
+                                    .put("streaming", "duplex"),
+                            )
+                            .put("payload", JSONObject().put("input", JSONObject()))
+                            .toString(),
+                    )
+                }
             }
             ws.close(1000, "closed")
         }
-        asrSocket = null
         ttsSocket?.close(1000, "closed")
         ttsSocket = null
     }
 
-    private fun handleEvent(raw: String) {
+    private fun handleEvent(ws: WebSocket, raw: String) {
+        if (ws !== asrSocket) return
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val header = json.optJSONObject("header") ?: return
         when (header.optString("event")) {
             "task-started" -> {
+                asrConnecting = false
                 asrReady = true
             }
             "result-generated" -> {
@@ -210,11 +231,13 @@ class AliyunFunAsrClient(
                 if (isEnd) {
                     lastPreviewText = ""
                     previewJob?.cancel()
+                    if (text.length < 2 || text.none { it.isLetter() }) return
                     callbacks.onSourceTranscript(direction, text, isFinal = true)
                     scope.launch(Dispatchers.IO) {
                         streamTranslate(text, isFinalSentence = true)
                     }
                 } else {
+                    if (text.none { it.isLetter() }) return
                     callbacks.onSourceTranscript(direction, text, isFinal = false)
                     val now = System.currentTimeMillis()
                     if (text.length >= 2 &&
@@ -231,13 +254,17 @@ class AliyunFunAsrClient(
             }
             "task-finished" -> {
                 asrReady = false
+                asrConnecting = false
                 asrSocket = null
             }
             "task-failed" -> {
                 asrReady = false
+                asrConnecting = false
                 asrSocket = null
                 val msg = header.optString("error_message", "识别任务失败")
-                callbacks.onError("ASR 错误：$msg")
+                if (!manuallyClosed) {
+                    callbacks.onError("ASR 错误：$msg")
+                }
             }
         }
     }

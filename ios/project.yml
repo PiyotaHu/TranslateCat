@@ -7,8 +7,8 @@ configFiles:
   Debug: Config.xcconfig
   Release: Config.xcconfig
 settings:
-  MARKETING_VERSION: "0.6.0"
-  CURRENT_PROJECT_VERSION: "2"
+  MARKETING_VERSION: "0.6.1"
+  CURRENT_PROJECT_VERSION: "3"
 targets:
   Fanyimiao:
     type: application

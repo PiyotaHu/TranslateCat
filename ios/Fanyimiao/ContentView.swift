@@ -36,6 +36,7 @@ struct ContentView: View {
             .padding(.vertical, 10)
         }
         .onAppear { vm.requestPermissionAndStart() }
+        .preferredColorScheme(.light)
         .sheet(isPresented: $showSettings) {
             SettingsView()
         }
@@ -283,55 +284,94 @@ private struct CircleGlassButton: View {
 }
 
 private struct LiquidGlassCard: ViewModifier {
+    private let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+
     func body(content: Content) -> some View {
         content
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-            .background(
-                LinearGradient(
-                    colors: [
-                        Color(hex: 0xE8F4FF).opacity(0.58),
-                        Color(hex: 0xCDE8FF).opacity(0.36),
-                        Color(hex: 0xDEF1FF).opacity(0.46),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 30, style: .continuous)
-            )
+            .background {
+                ZStack {
+                    // Outer soft blue shadow ONLY (masked out inside card so interior never turns gray)
+                    shape
+                        .fill(Color.white)
+                        .shadow(color: Color(hex: 0x2272C4).opacity(0.16), radius: 22, x: 0, y: 12)
+                        .mask {
+                            ZStack {
+                                Rectangle().padding(-50)
+                                shape.blendMode(.destinationOut)
+                            }
+                            .compositingGroup()
+                        }
+
+                    // Crisp luminous Apple light-blue frosted glass (white-blue tint ON TOP of material!)
+                    ZStack {
+                        shape
+                            .fill(.regularMaterial)
+                            .environment(\.colorScheme, .light)
+
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.68),
+                                    Color(hex: 0xE2F2FF).opacity(0.56),
+                                    Color(hex: 0xCFE8FF).opacity(0.52)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.42), Color.white.opacity(0.0)],
+                                startPoint: .topLeading,
+                                endPoint: .center
+                            )
+                        )
+                    }
+                    .clipShape(shape)
+                }
+            }
             .overlay(
-                RoundedRectangle(cornerRadius: 30, style: .continuous)
-                    .stroke(
-                        LinearGradient(
-                            colors: [.white.opacity(0.85), .white.opacity(0.38), Color(hex: 0x80BAF0).opacity(0.34)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
+                shape.stroke(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.95),
+                            Color.white.opacity(0.55),
+                            Color(hex: 0x80C0F8).opacity(0.45)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.25
+                )
             )
-            .shadow(color: Color(hex: 0x2876C6).opacity(0.16), radius: 22, y: 12)
     }
 }
 
 private struct AmbientIceBackground: View {
     var body: some View {
         LinearGradient(
-            colors: [Color(hex: 0xEEF6FF), Color(hex: 0xD7ECFF), Color(hex: 0xCFE6FF)],
+            colors: [Color(hex: 0xEEF7FF), Color(hex: 0xD6EBFF), Color(hex: 0xC8E3FF)],
             startPoint: .top,
             endPoint: .bottom
         )
         .overlay(
             GeometryReader { geo in
                 Circle()
-                    .fill(Color(hex: 0x70BAFF).opacity(0.45))
+                    .fill(Color(hex: 0x7EC2FF).opacity(0.42))
                     .blur(radius: 75)
-                    .frame(width: geo.size.width * 0.9)
+                    .frame(width: geo.size.width * 0.92)
                     .offset(x: -geo.size.width * 0.25, y: -geo.size.height * 0.08)
                 Circle()
-                    .fill(Color(hex: 0x8FD0FA).opacity(0.50))
+                    .fill(Color(hex: 0x9AD4FF).opacity(0.46))
                     .blur(radius: 85)
                     .frame(width: geo.size.width * 1.0)
-                    .offset(x: geo.size.width * 0.35, y: geo.size.height * 0.38)
+                    .offset(x: geo.size.width * 0.32, y: geo.size.height * 0.36)
+                Circle()
+                    .fill(Color(hex: 0xB8E0FF).opacity(0.50))
+                    .blur(radius: 70)
+                    .frame(width: geo.size.width * 0.85)
+                    .offset(x: -geo.size.width * 0.15, y: geo.size.height * 0.72)
             }
         )
         .ignoresSafeArea()
