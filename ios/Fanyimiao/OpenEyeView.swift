@@ -2,13 +2,12 @@ import AVFoundation
 import SwiftUI
 import Vision
 
-/// Native iOS Open-Eye Mode with Android `v0.6.0` parity:
-/// - Exact `resizeAspectFill` screen-point mapping matching Android `OpenEyeScreen.kt`
-/// - Paragraph-level block merging (groups adjacent Vision lines into whole paragraphs!)
-/// - Spatial IoU + text-similarity dedup (zero ghost trails while panning)
-/// - 8 pt deadzone + 16% size-lock hysteresis + 0.35 s grace (rock-solid, zero jitter/flicker)
-/// - Reused Apple `Vision` `.accurate` request (`minimumTextHeight = 0.010`, language correction off)
-/// - Warm dedicated `URLSession` + `prewarm()` + `inFlight` dedup + resilient line mapping
+/// Native iOS Open-Eye Mode:
+/// - Calm 0.65 s OCR refresh cadence (first frame runs instantly; eliminates nervous wobbling)
+/// - Quantized font-size lock per block (zero breathing/flicker)
+/// - Freeze button (`定格` / `继续`) displays a crisp static snapshot with rock-solid overlays
+/// - Tap-to-focus & focus-lock (`autoFocus` holds distance without hunting) + animated reticle
+/// - Pinch-to-zoom + `1× | 2× | 3×` hardware zoom pill
 struct OpenEyeView: View {
     @EnvironmentObject private var vm: TranslatorViewModel
     @Environment(\.dismiss) private var dismiss
@@ -18,6 +17,10 @@ struct OpenEyeView: View {
     @State private var zoomFactor: CGFloat = 1.0
     @State private var pinchStartZoom: CGFloat = 1.0
     @State private var maxZoom: CGFloat = 6.0
+    @State private var isFrozen = false
+    @State private var frozenImage: UIImage?
+    @State private var focusPoint: CGPoint?
+    @State private var focusToken = UUID()
 
     var body: some View {
         ZStack {
@@ -26,26 +29,57 @@ struct OpenEyeView: View {
                 config: vm.config,
                 zoomFactor: $zoomFactor,
                 maxZoom: $maxZoom,
-                overlays: $overlays
+                isFrozen: isFrozen,
+                focusRequest: (focusPoint, focusToken),
+                overlays: $overlays,
+                onSnapshot: { img in frozenImage = img }
             )
             .ignoresSafeArea()
-            .contentShape(Rectangle())
-            .gesture(
-                MagnificationGesture()
-                    .onChanged { scale in
-                        let clamped = max(1.0, min(maxZoom, pinchStartZoom * scale))
-                        zoomFactor = clamped
-                    }
-                    .onEnded { _ in
-                        pinchStartZoom = zoomFactor
-                    }
-            )
+
+            // Frozen frame snapshot covers live preview when user taps 定格
+            if isFrozen, let frozenImage {
+                Image(uiImage: frozenImage)
+                    .resizable()
+                    .scaledToFill()
+                    .ignoresSafeArea()
+            }
+
+            // Invisible gesture layer for tap-to-focus & pinch-to-zoom
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { scale in
+                            guard !isFrozen else { return }
+                            let clamped = max(1.0, min(maxZoom, pinchStartZoom * scale))
+                            zoomFactor = clamped
+                        }
+                        .onEnded { _ in
+                            pinchStartZoom = zoomFactor
+                        }
+                )
+                .simultaneousGesture(
+                    SpatialTapGesture()
+                        .onEnded { value in
+                            guard !isFrozen else { return }
+                            focusPoint = value.location
+                            focusToken = UUID()
+                        }
+                )
+
+            // Crisp animated tap-to-focus reticle
+            if let pt = focusPoint, !isFrozen {
+                FocusReticle()
+                    .id(focusToken)
+                    .position(pt)
+                    .allowsHitTesting(false)
+            }
 
             // Translucent rounded glass paragraph overlays positioned in exact screen points
             ForEach(overlays) { block in
-                let fontSize = block.targetFontSize
                 Text(block.translated)
-                    .font(.system(size: fontSize, weight: .semibold))
+                    .font(.system(size: block.lockedFontSize, weight: .semibold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
                     .lineSpacing(1.5)
@@ -89,6 +123,8 @@ struct OpenEyeView: View {
                                 .onTapGesture {
                                     targetLang = lang
                                     overlays = []
+                                    isFrozen = false
+                                    frozenImage = nil
                                 }
                         }
                     }
@@ -98,30 +134,80 @@ struct OpenEyeView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
+
                 Spacer()
 
-                // Compact translucent zoom pill (1× / 2× / 3×)
-                HStack(spacing: 4) {
-                    ForEach([CGFloat(1.0), CGFloat(2.0), CGFloat(3.0)], id: \.self) { preset in
-                        let isSelected = abs(zoomFactor - preset) < 0.25
-                        Text(isSelected && abs(zoomFactor - preset) >= 0.08 ? String(format: "%.1f×", zoomFactor) : String(format: "%.0f×", preset))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(minWidth: 34)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background(isSelected ? Color(hex: 0x2B7DE9) : .clear, in: Capsule())
-                            .onTapGesture {
-                                let clamped = min(maxZoom, preset)
-                                zoomFactor = clamped
-                                pinchStartZoom = clamped
-                            }
+                // Compact bottom bar: Zoom pill + Freeze/Resume button
+                HStack(spacing: 10) {
+                    HStack(spacing: 2) {
+                        ForEach([CGFloat(1.0), CGFloat(2.0), CGFloat(3.0)], id: \.self) { preset in
+                            let isSelected = abs(zoomFactor - preset) < 0.25
+                            Text(isSelected && abs(zoomFactor - preset) >= 0.08 ? String(format: "%.1f×", zoomFactor) : String(format: "%.0f×", preset))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(minWidth: 34)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 7)
+                                .background(isSelected ? Color(hex: 0x2B7DE9) : .clear, in: Capsule())
+                                .onTapGesture {
+                                    guard !isFrozen else { return }
+                                    let clamped = min(maxZoom, preset)
+                                    zoomFactor = clamped
+                                    pinchStartZoom = clamped
+                                }
+                        }
+                    }
+                    .padding(3)
+                    .background(Color(hex: 0x142840).opacity(0.52), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.42), lineWidth: 1))
+
+                    Button {
+                        isFrozen.toggle()
+                        if !isFrozen {
+                            frozenImage = nil
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isFrozen ? "play.fill" : "pause.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(isFrozen ? "继续" : "定格")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(isFrozen ? Color(hex: 0x2B7DE9).opacity(0.92) : Color(hex: 0x142840).opacity(0.52), in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.48), lineWidth: 1))
                     }
                 }
-                .padding(3)
-                .background(Color(hex: 0x142840).opacity(0.48), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.42), lineWidth: 1))
                 .padding(.bottom, 22)
+            }
+        }
+    }
+}
+
+private struct FocusReticle: View {
+    @State private var scale: CGFloat = 1.35
+    @State private var opacity: Double = 1.0
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color(hex: 0xFFD65A), lineWidth: 2)
+                .frame(width: 68, height: 68)
+            Image(systemName: "lock.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Color(hex: 0xFFD65A))
+                .offset(y: -44)
+        }
+        .scaleEffect(scale)
+        .opacity(opacity)
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.22)) {
+                scale = 1.0
+            }
+            withAnimation(.easeOut(duration: 0.45).delay(1.1)) {
+                opacity = 0.0
             }
         }
     }
@@ -131,15 +217,16 @@ struct OverlayBlock: Identifiable {
     let id: UUID
     var source: String
     var translated: String
-    var rect: CGRect          // Exact screen points (matches preview layer resizeAspectFill)
-    var avgLineHeight: CGFloat
-    var lineCount: Int
+    var rect: CGRect
+    var lockedFontSize: CGFloat
     var lastSeen: Date
 
-    var targetFontSize: CGFloat {
+    static func quantizedFontSize(avgLineHeight: CGFloat, rectHeight: CGFloat, lineCount: Int) -> CGFloat {
         let byLine = avgLineHeight * 0.86
-        let byHeight = (rect.height / CGFloat(max(1, lineCount))) * 0.88
-        return max(10, min(26, min(byLine, byHeight)))
+        let byHeight = (rectHeight / CGFloat(max(1, lineCount))) * 0.88
+        let raw = min(byLine, byHeight)
+        let tiers: [CGFloat] = [10, 12, 14, 16, 18, 21, 24, 28]
+        return tiers.min(by: { abs($0 - raw) < abs($1 - raw) }) ?? 14
     }
 }
 
@@ -167,7 +254,17 @@ private struct OpenEyeCameraHost: UIViewControllerRepresentable {
     let config: TranslatorConfig
     @Binding var zoomFactor: CGFloat
     @Binding var maxZoom: CGFloat
+    let isFrozen: Bool
+    let focusRequest: (CGPoint?, UUID)
     @Binding var overlays: [OverlayBlock]
+    let onSnapshot: (UIImage?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var lastFocusToken: UUID?
+        var lastFrozen = false
+    }
 
     func makeUIViewController(context: Context) -> CameraOCRController {
         let vc = CameraOCRController()
@@ -189,6 +286,16 @@ private struct OpenEyeCameraHost: UIViewControllerRepresentable {
             uiViewController.clearTracking()
         }
         uiViewController.applyZoom(zoomFactor)
+
+        if context.coordinator.lastFrozen != isFrozen {
+            context.coordinator.lastFrozen = isFrozen
+            uiViewController.setFrozen(isFrozen, onSnapshot: onSnapshot)
+        }
+
+        if let pt = focusRequest.0, context.coordinator.lastFocusToken != focusRequest.1 {
+            context.coordinator.lastFocusToken = focusRequest.1
+            uiViewController.focusAndLock(atLayerPoint: pt)
+        }
     }
 }
 
@@ -196,15 +303,19 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "fanyimiao.openeye.session", qos: .userInitiated)
     private let ocrQueue = DispatchQueue(label: "fanyimiao.openeye.ocr", qos: .userInteractive)
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var videoDevice: AVCaptureDevice?
     private var currentZoom: CGFloat = 1.0
     private var viewSize: CGSize = .zero
     private let viewSizeLock = NSLock()
+    private var latestPixelBuffer: CVPixelBuffer?
 
+    private var frozen = false
     private var busy = false
     private var lastOcrAt = Date.distantPast
-    private let minOcrInterval: TimeInterval = 0.14
+    // Calmer 0.65 s OCR cadence (first frame still executes immediately)
+    private let minOcrInterval: TimeInterval = 0.65
 
     private let httpSession: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -237,6 +348,48 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         ocrQueue.async {
             self.tracked.removeAll()
             self.lastOcrAt = .distantPast
+        }
+    }
+
+    func setFrozen(_ freeze: Bool, onSnapshot: @escaping (UIImage?) -> Void) {
+        ocrQueue.async { [weak self] in
+            guard let self else { return }
+            self.frozen = freeze
+            if freeze, let pb = self.latestPixelBuffer {
+                let ci = CIImage(cvPixelBuffer: pb).oriented(.right)
+                if let cg = self.ciContext.createCGImage(ci, from: ci.extent) {
+                    let img = UIImage(cgImage: cg)
+                    DispatchQueue.main.async { onSnapshot(img) }
+                }
+            } else if !freeze {
+                self.lastOcrAt = .distantPast
+                DispatchQueue.main.async { onSnapshot(nil) }
+            }
+        }
+    }
+
+    func focusAndLock(atLayerPoint layerPt: CGPoint) {
+        guard let previewLayer else { return }
+        let devicePt = previewLayer.captureDevicePointConverted(fromLayerPoint: layerPt)
+        sessionQueue.async { [weak self] in
+            guard let device = self?.videoDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePt
+                }
+                // `autoFocus` focuses cleanly at the tapped point and LOCKS without hunting!
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = devicePt
+                }
+                if device.isExposureModeSupported(.autoExpose) {
+                    device.exposureMode = .autoExpose
+                }
+                device.unlockForConfiguration()
+            } catch {}
         }
     }
 
@@ -330,10 +483,12 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if frozen { return }
+        latestPixelBuffer = pixelBuffer
+
         let now = Date()
-        guard !busy, now.timeIntervalSince(lastOcrAt) >= minOcrInterval,
-              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer)
-        else { return }
+        guard !busy, now.timeIntervalSince(lastOcrAt) >= minOcrInterval else { return }
         let sz = currentViewSize()
         guard sz.width > 10 && sz.height > 10 else { return }
 
@@ -341,7 +496,6 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         lastOcrAt = now
         defer { busy = false }
 
-        // Exact portrait resizeAspectFill mapping matching Android OpenEyeScreen.kt
         let rotatedW = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
         let rotatedH = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
         let scale = max(sz.width / rotatedW, sz.height / rotatedH)
@@ -351,7 +505,6 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .right)
         try? handler.perform([textRequest])
 
-        // 1. Collect valid line observations mapped to screen points
         var rawLines: [RawLine] = []
         for obs in textRequest.results ?? [] {
             guard let cand = obs.topCandidates(1).first else { continue }
@@ -367,7 +520,6 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 width: b.width * rotatedW * scale,
                 height: b.height * rotatedH * scale
             )
-            // Skip tiny noise, narrow vertical labels, and status bar region
             if mapped.width < 22 || mapped.height < 11 { continue }
             if mapped.height > mapped.width * 2.2 { continue }
             if mapped.maxY < 56 { continue }
@@ -375,10 +527,8 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
             rawLines.append(RawLine(text: text, rect: mapped))
         }
 
-        // 2. Merge adjacent lines into whole paragraphs (matches Android ML Kit TextBlock!)
         let paragraphs = mergeLinesIntoParagraphs(rawLines)
 
-        // 3. Stabilize & match tracked blocks (IoU first, then text similarity for pan tracking)
         var unseenCandidates: [(text: String, area: CGFloat)] = []
         var matched = Set<Int>()
         let lang = targetLang
@@ -419,7 +569,8 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 matched.insert(bestIdx)
                 let prev = tracked[bestIdx]
                 let sim = textSimilarity(prev.source, src)
-                let nextRect = stabilizeRect(prev.rect, p.rect)
+                // Keep size & locked font size rock-solid once created; only translate center when panning!
+                let nextRect = stabilizePositionOnly(prev.rect, p.rect)
                 let nextSrc = (sim < 0.68 && cached != nil) ? src : prev.source
                 let nextDst: String
                 if !prev.translated.isEmpty && sim >= 0.68 {
@@ -432,20 +583,22 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 tracked[bestIdx].source = nextSrc
                 tracked[bestIdx].translated = nextDst
                 tracked[bestIdx].rect = nextRect
-                tracked[bestIdx].avgLineHeight = (prev.avgLineHeight * 0.7 + p.avgLineHeight * 0.3)
-                tracked[bestIdx].lineCount = max(1, p.lines.count)
                 tracked[bestIdx].lastSeen = now
                 if nextDst.isEmpty && cached == nil {
                     queueUnseen(src, lang: lang, area: p.rect.width * p.rect.height, now: now, into: &unseenCandidates)
                 }
             } else {
+                let font = OverlayBlock.quantizedFontSize(
+                    avgLineHeight: p.avgLineHeight,
+                    rectHeight: p.rect.height,
+                    lineCount: p.lines.count
+                )
                 tracked.append(OverlayBlock(
                     id: UUID(),
                     source: src,
                     translated: cached ?? "",
                     rect: p.rect,
-                    avgLineHeight: p.avgLineHeight,
-                    lineCount: max(1, p.lines.count),
+                    lockedFontSize: font,
                     lastSeen: now
                 ))
                 matched.insert(tracked.count - 1)
@@ -455,8 +608,8 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
             }
         }
 
-        // Fast 0.38s expiry eliminates motion trails while preventing 1-frame blink
-        tracked.removeAll { now.timeIntervalSince($0.lastSeen) > 0.38 }
+        // Since OCR runs every 0.65s, grace window = 1.4s prevents blinking between slow calm scans
+        tracked.removeAll { now.timeIntervalSince($0.lastSeen) > 1.4 }
         onOverlays?(tracked.filter { !$0.translated.isEmpty })
 
         if !unseenCandidates.isEmpty && config.isConfigured {
@@ -496,11 +649,8 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 let minH = min(g.avgLineHeight, line.rect.height)
                 let maxH = max(g.avgLineHeight, line.rect.height)
 
-                // Must be vertically adjacent (same paragraph spacing, not next card/section)
                 guard gap >= -minH * 0.45 && gap <= maxH * 1.15 else { continue }
-                // Must have similar font size (don't merge big title with body text)
                 guard minH / maxH >= 0.56 else { continue }
-                // Must overlap horizontally and share similar column alignment
                 let overlap = max(0, min(g.rect.maxX, line.rect.maxX) - max(g.rect.minX, line.rect.minX))
                 let minW = min(g.rect.width, line.rect.width)
                 let leftAligned = abs(g.rect.minX - line.rect.minX) <= maxH * 1.9
@@ -594,7 +744,12 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                         self.failedUntil[keys[idx]] = until
                     }
                 }
-                self.onOverlays?(self.tracked.filter { !$0.translated.isEmpty })
+                if !self.frozen {
+                    self.onOverlays?(self.tracked.filter { !$0.translated.isEmpty })
+                } else {
+                    // Still populate newly arrived translations for already-frozen boxes!
+                    self.onOverlays?(self.tracked.filter { !$0.translated.isEmpty })
+                }
             }
         }.resume()
     }
@@ -603,34 +758,16 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         "\(lang.rawValue)::\(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
     }
 
-    private func stabilizeRect(_ prev: CGRect, _ next: CGRect) -> CGRect {
-        let maxDiff = max(
-            max(abs(prev.minX - next.minX), abs(prev.maxX - next.maxX)),
-            max(abs(prev.minY - next.minY), abs(prev.maxY - next.maxY))
-        )
-        if maxDiff < 5 { return prev }
-
-        let alpha: CGFloat
-        if maxDiff > 45 {
-            alpha = 0.85
-        } else if maxDiff > 18 {
-            alpha = 0.58
-        } else {
-            alpha = 0.28
-        }
-        let x = prev.minX + (next.minX - prev.minX) * alpha
-        let y = prev.minY + (next.minY - prev.minY) * alpha
-        let w = prev.width + (next.width - prev.width) * alpha
-        let h = prev.height + (next.height - prev.height) * alpha
-
-        let wRatio = abs(w - prev.width) / max(1, prev.width)
-        let hRatio = abs(h - prev.height) / max(1, prev.height)
-        if wRatio < 0.16 && hRatio < 0.16 {
-            let cx = x + w / 2
-            let cy = y + h / 2
-            return CGRect(x: cx - prev.width / 2, y: cy - prev.height / 2, width: prev.width, height: prev.height)
-        }
-        return CGRect(x: x, y: y, width: w, height: h)
+    /// Locks width/height strictly once created; only moves center `(x, y)` on real pan!
+    private func stabilizePositionOnly(_ prev: CGRect, _ next: CGRect) -> CGRect {
+        let dx = next.midX - prev.midX
+        let dy = next.midY - prev.midY
+        if abs(dx) < 8 && abs(dy) < 8 { return prev }
+        let dist = max(abs(dx), abs(dy))
+        let alpha: CGFloat = dist > 48 ? 0.85 : 0.45
+        let cx = prev.midX + dx * alpha
+        let cy = prev.midY + dy * alpha
+        return CGRect(x: cx - prev.width / 2, y: cy - prev.height / 2, width: prev.width, height: prev.height)
     }
 
     private func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {

@@ -17,6 +17,7 @@ import androidx.annotation.OptIn
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -26,8 +27,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,6 +49,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -60,15 +66,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -77,14 +89,17 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.muxiva.translator.model.TranslatorConfig
 import com.muxiva.translator.ui.theme.GlassColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Full-screen live AR camera translation ("开眼模式") with rock-solid stability:
@@ -126,8 +141,21 @@ fun OpenEyeScreen(
     var refineLoading by remember { mutableStateOf(false) }
     var refinedText by remember { mutableStateOf<String?>(null) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
     var maxZoom by remember { mutableStateOf(6f) }
+    var isFrozen by remember { mutableStateOf(false) }
+    var frozenBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var focusOffset by remember { mutableStateOf<Offset?>(null) }
+    var focusToken by remember { mutableStateOf(0) }
+    val lastOcrMs = remember { AtomicLong(0L) }
+
+    LaunchedEffect(focusToken) {
+        if (focusToken > 0) {
+            delay(1400L)
+            focusOffset = null
+        }
+    }
 
     val translator = remember { OpenEyeTranslator() }
     val recognizer = remember { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
@@ -148,6 +176,9 @@ fun OpenEyeScreen(
         synchronized(trackedBlocks) { trackedBlocks.clear() }
         overlays = emptyList()
         refinedText = null
+        isFrozen = false
+        frozenBitmap = null
+        lastOcrMs.set(0L)
     }
 
     Box(
@@ -155,14 +186,32 @@ fun OpenEyeScreen(
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { viewSize = it }
-            .pointerInput(cameraRef) {
+            .pointerInput(cameraRef, isFrozen) {
                 detectTransformGestures { _, _, zoom, _ ->
+                    if (isFrozen) return@detectTransformGestures
                     val cam = cameraRef ?: return@detectTransformGestures
                     if (zoom != 1f) {
                         val next = (zoomRatio * zoom).coerceIn(1f, maxZoom)
                         zoomRatio = next
                         cam.cameraControl.setZoomRatio(next)
                     }
+                }
+            }
+            .pointerInput(cameraRef, previewViewRef, isFrozen) {
+                detectTapGestures { offset ->
+                    if (isFrozen) return@detectTapGestures
+                    val cam = cameraRef ?: return@detectTapGestures
+                    val pv = previewViewRef ?: return@detectTapGestures
+                    val point = pv.meteringPointFactory.createPoint(offset.x, offset.y)
+                    val action = FocusMeteringAction.Builder(
+                        point,
+                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                    )
+                        .disableAutoCancel() // Lock focus cleanly at tapped distance!
+                        .build()
+                    cam.cameraControl.startFocusAndMetering(action)
+                    focusOffset = offset
+                    focusToken += 1
                 }
             },
     ) {
@@ -188,10 +237,15 @@ fun OpenEyeScreen(
                             .build()
 
                         analysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                            if (refinedText != null || refineLoading || !busy.compareAndSet(false, true)) {
+                            val nowMs = System.currentTimeMillis()
+                            if (isFrozen || refinedText != null || refineLoading ||
+                                (nowMs - lastOcrMs.get() < 650L) ||
+                                !busy.compareAndSet(false, true)
+                            ) {
                                 imageProxy.close()
                                 return@setAnalyzer
                             }
+                            lastOcrMs.set(nowMs)
                             processFrame(
                                 imageProxy = imageProxy,
                                 targetLang = targetLang,
@@ -239,9 +293,43 @@ fun OpenEyeScreen(
                             }
                         }
                     }, ContextCompat.getMainExecutor(ctx))
+                    previewViewRef = previewView
                     previewView
                 },
             )
+
+            // Frozen snapshot covers live preview when user taps 定格
+            frozenBitmap?.takeIf { isFrozen }?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Crisp tap-to-focus lock reticle
+            focusOffset?.takeIf { !isFrozen }?.let { pt ->
+                val halfPx = with(LocalDensity.current) { 32.dp.toPx() }
+                Column(
+                    modifier = Modifier.offset {
+                        IntOffset((pt.x - halfPx).roundToInt(), (pt.y - halfPx - 18f).roundToInt())
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = Color(0xFFFFD65A),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .border(2.dp, Color(0xFFFFD65A), RoundedCornerShape(8.dp)),
+                    )
+                }
+            }
 
             // Paragraph-level wrapped translucent overlay with unified font size & subtle glass rim
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -375,7 +463,7 @@ fun OpenEyeScreen(
             }
         }
 
-        // Bottom compact zoom pill (1× / 2× / 3×) + optional HD Refine shutter (`qwen3-vl-plus`)
+        // Bottom compact controls: Zoom pill + Freeze/Resume button + HD Refine shutter
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -385,41 +473,83 @@ fun OpenEyeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
-                modifier = Modifier
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0x66142840))
-                    .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(999.dp))
-                    .padding(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                listOf(1f, 2f, 3f).forEach { preset ->
-                    val selected = abs(zoomRatio - preset) < 0.25f
-                    val label = if (selected && abs(zoomRatio - preset) >= 0.08f) {
-                        String.format("%.1f×", zoomRatio)
-                    } else {
-                        String.format("%.0f×", preset)
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x7A142840))
+                        .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(999.dp))
+                        .padding(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    listOf(1f, 2f, 3f).forEach { preset ->
+                        val selected = abs(zoomRatio - preset) < 0.25f
+                        val label = if (selected && abs(zoomRatio - preset) >= 0.08f) {
+                            String.format("%.1f×", zoomRatio)
+                        } else {
+                            String.format("%.0f×", preset)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) GlassColors.AccentBlue else Color.Transparent)
+                                .clickable(enabled = !isFrozen) {
+                                    val next = preset.coerceAtMost(maxZoom)
+                                    zoomRatio = next
+                                    cameraRef?.cameraControl?.setZoomRatio(next)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) GlassColors.AccentBlue else Color.Transparent)
-                            .clickable {
-                                val next = preset.coerceAtMost(maxZoom)
-                                zoomRatio = next
-                                cameraRef?.cameraControl?.setZoomRatio(next)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (isFrozen) GlassColors.AccentBlue else Color(0x7A142840))
+                        .border(1.dp, Color(0x88FFFFFF), RoundedCornerShape(999.dp))
+                        .clickable {
+                            if (isFrozen) {
+                                isFrozen = false
+                                frozenBitmap = null
+                                lastOcrMs.set(0L)
+                            } else {
+                                frozenBitmap = latestBitmapRef.get()?.let { raw ->
+                                    val mat = android.graphics.Matrix().apply { postRotate(90f) }
+                                    runCatching { Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, mat, true) }.getOrNull() ?: raw
+                                }
+                                isFrozen = true
                             }
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                        }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isFrozen) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (isFrozen) "继续" else "定格",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
 
@@ -650,8 +780,8 @@ private fun processFrame(
                     }
                 }
 
-                // Short 220ms grace eliminates motion trails immediately while preventing 1-frame blink
-                trackedBlocks.removeAll { now - it.lastSeenMs > 220L }
+                // 1.4s grace matches calm 650ms OCR refresh cadence without blinking
+                trackedBlocks.removeAll { now - it.lastSeenMs > 1400L }
                 onUpdate(trackedBlocks.filter { it.translatedText.isNotBlank() }.toList())
             }
 
@@ -670,32 +800,21 @@ private fun processFrame(
  * while still gliding smoothly when the user genuinely pans the camera.
  */
 private fun stabilizeRect(prev: RectF, next: RectF): RectF {
-    val maxEdgeDiff = max(
-        max(abs(prev.left - next.left), abs(prev.right - next.right)),
-        max(abs(prev.top - next.top), abs(prev.bottom - next.bottom)),
+    val dx = next.centerX() - prev.centerX()
+    val dy = next.centerY() - prev.centerY()
+    val dist = max(abs(dx), abs(dy))
+    if (dist < 14f) return prev
+
+    val alpha = if (dist > 90f) 0.85f else 0.45f
+    val cx = prev.centerX() + dx * alpha
+    val cy = prev.centerY() + dy * alpha
+    // Lock width/height strictly once created so blocks NEVER breathe or resize
+    return RectF(
+        cx - prev.width() / 2f,
+        cy - prev.height() / 2f,
+        cx + prev.width() / 2f,
+        cy + prev.height() / 2f,
     )
-    if (maxEdgeDiff < 10f) return prev
-
-    val alpha = when {
-        maxEdgeDiff > 80f -> 0.85f // Snap closely during real panning
-        maxEdgeDiff > 36f -> 0.58f
-        else -> 0.28f
-    }
-    val l = prev.left + (next.left - prev.left) * alpha
-    val t = prev.top + (next.top - prev.top) * alpha
-    val r = prev.right + (next.right - prev.right) * alpha
-    val b = prev.bottom + (next.bottom - prev.bottom) * alpha
-
-    // Size hysteresis: lock width/height unless size genuinely changed by >16%
-    val wRatio = abs((r - l) - prev.width()) / max(1f, prev.width())
-    val hRatio = abs((b - t) - prev.height()) / max(1f, prev.height())
-    return if (wRatio < 0.16f && hRatio < 0.16f) {
-        val cx = (l + r) / 2f
-        val cy = (t + b) / 2f
-        RectF(cx - prev.width() / 2f, cy - prev.height() / 2f, cx + prev.width() / 2f, cy + prev.height() / 2f)
-    } else {
-        RectF(l, t, r, b)
-    }
 }
 
 private fun rectIou(a: RectF, b: RectF): Float {
@@ -763,5 +882,5 @@ private fun fitBlockTextSize(
             hi = mid
         }
     }
-    return lo
+    return max(18f, (lo / 4f).toInt() * 4f)
 }
