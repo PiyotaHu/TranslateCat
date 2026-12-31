@@ -1,10 +1,14 @@
 import AVFoundation
+import CoreMotion
+import os
 import SwiftUI
 import Vision
 
 /// Native iOS Open-Eye Mode:
 /// - Calm 0.65 s OCR refresh cadence (first frame runs instantly; eliminates nervous wobbling)
 /// - Quantized font-size lock per block (zero breathing/flicker)
+/// - Works in Portrait, true Landscape, Portrait-Lock-ON Landscape, AND flat-on-table shots
+///   via CoreMotion gravity + smart auto-orientation probing + hardware RotationCoordinator
 /// - Freeze button (`定格` / `继续`) displays a crisp static snapshot with rock-solid overlays
 /// - Tap-to-focus & focus-lock (`autoFocus` holds distance without hunting) + animated reticle
 /// - Pinch-to-zoom + `1× | 2× | 3×` hardware zoom pill
@@ -76,30 +80,34 @@ struct OpenEyeView: View {
                     .allowsHitTesting(false)
             }
 
-            // Translucent rounded glass paragraph overlays positioned in exact screen points
-            ForEach(overlays) { block in
-                let isRotated = abs(block.rotationDeg) > 45
-                let boxW = max(44, (isRotated ? block.rect.height : block.rect.width) + 12)
-                let boxH = max(22, (isRotated ? block.rect.width : block.rect.height) + 8)
-                Text(block.translated)
-                    .font(.system(size: block.lockedFontSize, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
-                    .lineSpacing(1.5)
-                    .multilineTextAlignment(.leading)
-                    .minimumScaleFactor(0.45)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                    .frame(width: boxW, height: boxH, alignment: .leading)
-                    .background(Color(hex: 0x162230).opacity(0.63), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.38), lineWidth: 1))
-                    .rotationEffect(.degrees(block.rotationDeg))
-                    .position(x: block.rect.midX, y: block.rect.midY)
+            // Full-screen overlay coordinate space (matches previewLayer.bounds with zero safe-area shift)
+            GeometryReader { _ in
+                ZStack {
+                    ForEach(overlays) { block in
+                        let isQuarterTurn = abs(abs(block.rotationDeg) - 90) < 1
+                        let boxW = max(44, (isQuarterTurn ? block.rect.height : block.rect.width) + 12)
+                        let boxH = max(22, (isQuarterTurn ? block.rect.width : block.rect.height) + 8)
+                        Text(block.translated)
+                            .font(.system(size: block.lockedFontSize, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                            .lineSpacing(1.5)
+                            .multilineTextAlignment(.leading)
+                            .minimumScaleFactor(0.45)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .frame(width: boxW, height: boxH, alignment: .leading)
+                            .background(Color(hex: 0x162230).opacity(0.63), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.38), lineWidth: 1))
+                            .rotationEffect(.degrees(block.rotationDeg))
+                            .position(x: block.rect.midX, y: block.rect.midY)
+                    }
+                }
             }
             .allowsHitTesting(false)
             .ignoresSafeArea()
 
-            // Minimal top controls
+            // Minimal top & bottom controls
             VStack {
                 HStack {
                     Button { dismiss() } label: {
@@ -216,12 +224,6 @@ private struct FocusReticle: View {
                 opacity = 0.0
             }
         }
-        .onAppear {
-            AppDelegate.setOrientation(.allButUpsideDown)
-        }
-        .onDisappear {
-            AppDelegate.setOrientation(.portrait)
-        }
     }
 }
 
@@ -313,21 +315,38 @@ private struct OpenEyeCameraHost: UIViewControllerRepresentable {
 }
 
 private final class CameraOCRController: UIViewController, AVCaptureVideoDataOutputSampleBufferDelegate {
+    private static let logger = Logger(subsystem: "com.muxiva.fanyimiao", category: "OpenEye")
+
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "fanyimiao.openeye.session", qos: .userInitiated)
     private let ocrQueue = DispatchQueue(label: "fanyimiao.openeye.ocr", qos: .userInteractive)
+    private let motionManager = CMMotionManager()
+    private let motionQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "fanyimiao.openeye.motion"
+        q.maxConcurrentOperationCount = 1
+        return q
+    }()
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var videoDevice: AVCaptureDevice?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var previewRotationObservation: NSKeyValueObservation?
     private var currentZoom: CGFloat = 1.0
     private var viewSize: CGSize = .zero
     private var currentOrientation: UIInterfaceOrientation = .portrait
-    private var physicalOrientation: UIInterfaceOrientation = .portrait
+    private var currentPreviewAngle: CGFloat = 90
+    private var motionOrientation: UIInterfaceOrientation = .unknown
+    private var lastGravity: (Double, Double, Double) = (0, -1, 0)
     private var lastAppliedOrientation: UIInterfaceOrientation = .unknown
-    private var lastPhysicalOrientation: UIInterfaceOrientation = .unknown
     private var orientationObserver: NSObjectProtocol?
     private let stateLock = NSLock()
     private var latestPixelBuffer: CVPixelBuffer?
+
+    // Track which OCR orientation last succeeded (great for flat-on-table docs!)
+    private var lastActiveOcrOrient: UIInterfaceOrientation = .portrait
+    private var lastAnyHitAt: Date = .distantPast
+    private var lastEmptyDiagAt: Date = .distantPast
 
     private var frozen = false
     private var busy = false
@@ -362,29 +381,17 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
     var onOverlays: (([OverlayBlock]) -> Void)?
     var onMaxZoom: ((CGFloat) -> Void)?
 
-    func clearTracking() {
-        ocrQueue.async {
-            self.tracked.removeAll()
-            self.lastOcrAt = .distantPast
-        }
+    private static func recordDiag(_ line: String) {
+        logger.debug("\(line, privacy: .public)")
     }
 
-    func setFrozen(_ freeze: Bool, onSnapshot: @escaping (UIImage?) -> Void) {
-        ocrQueue.async { [weak self] in
-            guard let self else { return }
-            self.frozen = freeze
-            if freeze, let pb = self.latestPixelBuffer {
-                let (_, uiOrient, _) = self.currentLayoutState()
-                let cgOrient = Self.cgOrientation(for: uiOrient)
-                let ci = CIImage(cvPixelBuffer: pb).oriented(cgOrient)
-                if let cg = self.ciContext.createCGImage(ci, from: ci.extent) {
-                    let img = UIImage(cgImage: cg)
-                    DispatchQueue.main.async { onSnapshot(img) }
-                }
-            } else if !freeze {
-                self.lastOcrAt = .distantPast
-                DispatchQueue.main.async { onSnapshot(nil) }
-            }
+    private static func orientName(_ orient: UIInterfaceOrientation) -> String {
+        switch orient {
+        case .portrait: return "P"
+        case .portraitUpsideDown: return "PU"
+        case .landscapeRight: return "LR"   // Island LEFT, raw sensor natural (0 deg)
+        case .landscapeLeft: return "LL"    // Island RIGHT (180 deg)
+        default: return "?"
         }
     }
 
@@ -397,19 +404,113 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         }
     }
 
-    private static func videoRotationAngle(for orient: UIInterfaceOrientation) -> CGFloat {
+    private static func cgOrientation(forPreviewAngle angle: CGFloat) -> CGImagePropertyOrientation {
+        let norm = Int(angle.rounded()) % 360
+        let pos = norm < 0 ? norm + 360 : norm
+        switch pos {
+        case 0: return .up
+        case 180: return .down
+        case 270: return .left
+        default: return .right
+        }
+    }
+
+    private static func sensorAngle(for orient: UIInterfaceOrientation) -> Int {
         switch orient {
         case .landscapeRight: return 0
+        case .portrait: return 90
         case .landscapeLeft: return 180
         case .portraitUpsideDown: return 270
         default: return 90
         }
     }
 
-    private static func swapsDimensions(for orient: UIInterfaceOrientation) -> Bool {
-        switch orient {
-        case .landscapeLeft, .landscapeRight: return false
-        default: return true
+    /// Relative clockwise rotation in SwiftUI to turn text upright inside the current preview.
+    private static func relativeRotationDeg(previewAngle: CGFloat, ocrOrient: UIInterfaceOrientation) -> Double {
+        let uiDeg = Int(previewAngle.rounded())
+        let ocrDeg = sensorAngle(for: ocrOrient)
+        var diff = (uiDeg - ocrDeg) % 360
+        if diff > 180 { diff -= 360 }
+        if diff <= -180 { diff += 360 }
+        return Double(diff)
+    }
+
+    /// Converts a Vision normalized bounding box (bottom-left origin inside `ocrOrient`-oriented image)
+    /// into raw unrotated sensor metadata coordinates (top-left origin in natural landscape buffer).
+    private static func rawMetadataRect(fromVisionBox b: CGRect, ocrOrient: UIInterfaceOrientation) -> CGRect {
+        switch ocrOrient {
+        case .landscapeRight: // cgOrient = .up (raw unrotated)
+            return CGRect(x: b.minX, y: 1.0 - b.maxY, width: b.width, height: b.height)
+        case .landscapeLeft: // cgOrient = .down (raw rotated 180°)
+            return CGRect(x: 1.0 - b.maxX, y: b.minY, width: b.width, height: b.height)
+        case .portraitUpsideDown: // cgOrient = .left (raw rotated 90° CCW)
+            return CGRect(x: b.minY, y: b.minX, width: b.height, height: b.width)
+        default: // .portrait, cgOrient = .right (raw rotated 90° CW)
+            return CGRect(x: 1.0 - b.maxY, y: 1.0 - b.maxX, width: b.height, height: b.width)
+        }
+    }
+
+    /// Fallback manual mapping matching `previewLayer.videoGravity = .resizeAspectFill`
+    /// if `previewLayer` isn't available.
+    private static func fallbackMapRect(
+        rawRect: CGRect,
+        rawSize: CGSize,
+        viewSize: CGSize,
+        previewAngle: CGFloat
+    ) -> CGRect {
+        let norm = ((Int(previewAngle.rounded()) % 360) + 360) % 360
+        let uiRect: CGRect
+        let swap: Bool
+        switch norm {
+        case 0:
+            swap = false
+            uiRect = rawRect
+        case 180:
+            swap = false
+            uiRect = CGRect(x: 1.0 - rawRect.maxX, y: 1.0 - rawRect.maxY, width: rawRect.width, height: rawRect.height)
+        case 270:
+            swap = true
+            uiRect = CGRect(x: rawRect.minY, y: 1.0 - rawRect.maxX, width: rawRect.height, height: rawRect.width)
+        default: // 90
+            swap = true
+            uiRect = CGRect(x: 1.0 - rawRect.maxY, y: rawRect.minX, width: rawRect.height, height: rawRect.width)
+        }
+        let uiBufW = swap ? rawSize.height : rawSize.width
+        let uiBufH = swap ? rawSize.width : rawSize.height
+        let scale = max(viewSize.width / uiBufW, viewSize.height / uiBufH)
+        let offsetX = (viewSize.width - uiBufW * scale) / 2
+        let offsetY = (viewSize.height - uiBufH * scale) / 2
+        return CGRect(
+            x: uiRect.minX * uiBufW * scale + offsetX,
+            y: uiRect.minY * uiBufH * scale + offsetY,
+            width: uiRect.width * uiBufW * scale,
+            height: uiRect.height * uiBufH * scale
+        )
+    }
+
+    func clearTracking() {
+        ocrQueue.async {
+            self.tracked.removeAll()
+            self.lastOcrAt = .distantPast
+        }
+    }
+
+    func setFrozen(_ freeze: Bool, onSnapshot: @escaping (UIImage?) -> Void) {
+        ocrQueue.async { [weak self] in
+            guard let self else { return }
+            self.frozen = freeze
+            if freeze, let pb = self.latestPixelBuffer {
+                let (_, _, previewAngle, _, _) = self.currentLayoutState()
+                let cgOrient = Self.cgOrientation(forPreviewAngle: previewAngle)
+                let ci = CIImage(cvPixelBuffer: pb).oriented(cgOrient)
+                if let cg = self.ciContext.createCGImage(ci, from: ci.extent) {
+                    let img = UIImage(cgImage: cg)
+                    DispatchQueue.main.async { onSnapshot(img) }
+                }
+            } else if !freeze {
+                self.lastOcrAt = .distantPast
+                DispatchQueue.main.async { onSnapshot(nil) }
+            }
         }
     }
 
@@ -423,7 +524,6 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 if device.isFocusPointOfInterestSupported {
                     device.focusPointOfInterest = devicePt
                 }
-                // `autoFocus` focuses cleanly at the tapped point and LOCKS without hunting!
                 if device.isFocusModeSupported(.autoFocus) {
                     device.focusMode = .autoFocus
                 }
@@ -455,6 +555,8 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        Self.recordDiag("viewDidLoad bounds=\(Int(view.bounds.width))x\(Int(view.bounds.height))")
+
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         orientationObserver = NotificationCenter.default.addObserver(
             forName: UIDevice.orientationDidChangeNotification,
@@ -463,6 +565,30 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         ) { [weak self] _ in
             self?.updateLayoutState()
         }
+
+        // CoreMotion gravity sensor works reliably even when tilted steeply toward a desk/menu/screen!
+        if motionManager.isDeviceMotionAvailable {
+            motionManager.deviceMotionUpdateInterval = 0.1
+            motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, _ in
+                guard let self, let g = motion?.gravity else { return }
+                let planar = hypot(g.x, g.y)
+                var nextOrient: UIInterfaceOrientation = .unknown
+                if planar > 0.28 {
+                    if abs(g.x) > abs(g.y) * 1.15 {
+                        nextOrient = g.x < 0 ? .landscapeRight : .landscapeLeft
+                    } else if abs(g.y) > abs(g.x) * 1.15 {
+                        nextOrient = g.y < 0 ? .portrait : .portraitUpsideDown
+                    }
+                }
+                self.stateLock.lock()
+                self.lastGravity = (g.x, g.y, g.z)
+                if nextOrient != .unknown {
+                    self.motionOrientation = nextOrient
+                }
+                self.stateLock.unlock()
+            }
+        }
+
         if config.isConfigured {
             prewarmConnection()
         }
@@ -484,6 +610,9 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 self.session.addInput(input)
                 self.videoDevice = device
                 self.onMaxZoom?(min(device.activeFormat.videoMaxZoomFactor, 6.0))
+                DispatchQueue.main.async {
+                    self.setupRotationCoordinator(device: device, previewLayer: layer)
+                }
             }
             let output = AVCaptureVideoDataOutput()
             output.alwaysDiscardsLateVideoFrames = true
@@ -493,6 +622,27 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
             self.session.startRunning()
             DispatchQueue.main.async { self.updateLayoutState() }
         }
+    }
+
+    private func setupRotationCoordinator(device: AVCaptureDevice, previewLayer: AVCaptureVideoPreviewLayer) {
+        let rc = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+        rotationCoordinator = rc
+        applyPreviewAngle(rc.videoRotationAngleForHorizonLevelPreview)
+        previewRotationObservation = rc.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.new]) { [weak self] coord, _ in
+            DispatchQueue.main.async {
+                self?.applyPreviewAngle(coord.videoRotationAngleForHorizonLevelPreview)
+                self?.updateLayoutState()
+            }
+        }
+    }
+
+    private func applyPreviewAngle(_ angle: CGFloat) {
+        if let conn = previewLayer?.connection, conn.isVideoRotationAngleSupported(angle) {
+            conn.videoRotationAngle = angle
+        }
+        stateLock.lock()
+        currentPreviewAngle = angle
+        stateLock.unlock()
     }
 
     override func viewDidLayoutSubviews() {
@@ -513,6 +663,10 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        previewRotationObservation?.invalidate()
+        previewRotationObservation = nil
+        rotationCoordinator = nil
+        motionManager.stopDeviceMotionUpdates()
         if let obs = orientationObserver {
             NotificationCenter.default.removeObserver(obs)
             orientationObserver = nil
@@ -523,37 +677,28 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         }
     }
 
-    private func readPhysicalOrientation(fallback: UIInterfaceOrientation) -> UIInterfaceOrientation {
-        switch UIDevice.current.orientation {
-        case .landscapeLeft: return .landscapeRight   // Dynamic Island on LEFT (natural rear sensor!)
-        case .landscapeRight: return .landscapeLeft   // Dynamic Island on RIGHT
-        case .portrait: return .portrait
-        case .portraitUpsideDown: return .portraitUpsideDown
-        default: return fallback
-        }
-    }
-
     private func updateLayoutState() {
         let uiOrient = view.window?.windowScene?.interfaceOrientation ?? .portrait
-        let physOrient = readPhysicalOrientation(fallback: uiOrient)
         let sz = view.bounds.size
-        if let conn = previewLayer?.connection {
-            let angle = Self.videoRotationAngle(for: uiOrient)
-            if conn.isVideoRotationAngleSupported(angle) {
-                conn.videoRotationAngle = angle
-            }
+        let angle: CGFloat
+        if let rc = rotationCoordinator {
+            angle = rc.videoRotationAngleForHorizonLevelPreview
+        } else {
+            angle = CGFloat(Self.sensorAngle(for: uiOrient))
+        }
+        if let conn = previewLayer?.connection, conn.isVideoRotationAngleSupported(angle) {
+            conn.videoRotationAngle = angle
         }
         stateLock.lock()
         let orientChanged = (lastAppliedOrientation != .unknown && lastAppliedOrientation != uiOrient)
-            || (lastPhysicalOrientation != .unknown && lastPhysicalOrientation != physOrient)
         viewSize = sz
         currentOrientation = uiOrient
-        physicalOrientation = physOrient
+        currentPreviewAngle = angle
         lastAppliedOrientation = uiOrient
-        lastPhysicalOrientation = physOrient
         stateLock.unlock()
 
         if orientChanged {
+            Self.recordDiag("uiOrientChanged -> \(Self.orientName(uiOrient)) prevDeg=\(Int(angle)) sz=\(Int(sz.width))x\(Int(sz.height))")
             ocrQueue.async { [weak self] in
                 guard let self else { return }
                 self.tracked.removeAll()
@@ -563,11 +708,11 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         }
     }
 
-    private func currentLayoutState() -> (CGSize, UIInterfaceOrientation, UIInterfaceOrientation) {
+    private func currentLayoutState() -> (CGSize, UIInterfaceOrientation, CGFloat, UIInterfaceOrientation, (Double, Double, Double)) {
         stateLock.lock()
-        let triple = (viewSize, currentOrientation, physicalOrientation)
+        let tuple = (viewSize, currentOrientation, currentPreviewAngle, motionOrientation, lastGravity)
         stateLock.unlock()
-        return triple
+        return tuple
     }
 
     private func prewarmConnection() {
@@ -585,6 +730,67 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         httpSession.dataTask(with: req) { _, _, _ in }.resume()
     }
 
+    private func runVision(
+        pixelBuffer: CVPixelBuffer,
+        rawSize: CGSize,
+        viewSize sz: CGSize,
+        previewAngle: CGFloat,
+        ocrOrient: UIInterfaceOrientation
+    ) -> (rawObsCount: Int, lines: [RawLine], rotationDeg: Double, errorMsg: String?) {
+        let cgOrient = Self.cgOrientation(for: ocrOrient)
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: cgOrient)
+        do {
+            try handler.perform([textRequest])
+        } catch {
+            return (0, [], 0, error.localizedDescription)
+        }
+
+        let results = textRequest.results ?? []
+        var candidates: [(text: String, rawRect: CGRect)] = []
+        for obs in results {
+            guard let cand = obs.topCandidates(1).first else { continue }
+            let text = cand.string
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count >= 2, text.filter({ $0.isLetter }).count >= 2 else { continue }
+            let rr = Self.rawMetadataRect(fromVisionBox: obs.boundingBox, ocrOrient: ocrOrient)
+            candidates.append((text, rr))
+        }
+        guard !candidates.isEmpty else {
+            return (results.count, [], Self.relativeRotationDeg(previewAngle: previewAngle, ocrOrient: ocrOrient), nil)
+        }
+
+        // Convert raw sensor metadata rects through AVCaptureVideoPreviewLayer for exact hardware alignment!
+        var mappedRects: [CGRect] = []
+        let convertBlock = { () -> [CGRect] in
+            if let layer = self.previewLayer {
+                return candidates.map { layer.layerRectConverted(fromMetadataOutputRect: $0.rawRect) }
+            }
+            return candidates.map { Self.fallbackMapRect(rawRect: $0.rawRect, rawSize: rawSize, viewSize: sz, previewAngle: previewAngle) }
+        }
+        if Thread.isMainThread {
+            mappedRects = convertBlock()
+        } else {
+            DispatchQueue.main.sync {
+                mappedRects = convertBlock()
+            }
+        }
+
+        let rotationDeg = Self.relativeRotationDeg(previewAngle: previewAngle, ocrOrient: ocrOrient)
+        let isQuarterTurn = abs(abs(rotationDeg) - 90) < 1
+        var lines: [RawLine] = []
+        for (idx, item) in candidates.enumerated() {
+            let mapped = mappedRects[idx]
+            let visualW = isQuarterTurn ? mapped.height : mapped.width
+            let visualH = isQuarterTurn ? mapped.width : mapped.height
+            if visualW < 18 || visualH < 10 { continue }
+            if visualH > visualW * 2.6 { continue }
+            if mapped.maxX < 6 || mapped.minX > sz.width - 6 || mapped.maxY < 6 || mapped.minY > sz.height - 6 { continue }
+            lines.append(RawLine(text: item.text, rect: mapped))
+        }
+        return (results.count, lines, rotationDeg, nil)
+    }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         if frozen { return }
@@ -592,84 +798,67 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
 
         let now = Date()
         guard !busy, now.timeIntervalSince(lastOcrAt) >= minOcrInterval else { return }
-        let (sz, uiOrient, physOrient) = currentLayoutState()
+        let (sz, uiOrient, previewAngle, motionOrient, grav) = currentLayoutState()
         guard sz.width > 10 && sz.height > 10 else { return }
 
         busy = true
         lastOcrAt = now
         defer { busy = false }
 
-        // Handle BOTH true landscape UI rotation AND Portrait-Lock-ON landscape shooting!
-        let portraitLockedLandscape = (uiOrient == .portrait && (physOrient == .landscapeLeft || physOrient == .landscapeRight))
-        let ocrOrient = portraitLockedLandscape ? physOrient : uiOrient
-        let textRotationDeg: Double = {
-            guard portraitLockedLandscape else { return 0 }
-            return physOrient == .landscapeRight ? 90 : -90
+        let rawSize = CGSize(
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer)
+        )
+
+        // Choose best primary OCR orientation:
+        // 1) If CoreMotion sees clear gravity tilt (works even when Portrait Lock is ON or tilted steeply down!), use it.
+        // 2) Otherwise (flat over table), stick with the last orientation that detected real text (or UI orientation).
+        let primaryOrient: UIInterfaceOrientation = {
+            let planar = hypot(grav.0, grav.1)
+            if planar > 0.28 && motionOrient != .unknown {
+                return motionOrient
+            }
+            if lastActiveOcrOrient != .unknown && uiOrient == .portrait {
+                return lastActiveOcrOrient
+            }
+            return uiOrient
         }()
 
-        let rawW = CGFloat(CVPixelBufferGetWidth(pixelBuffer))
-        let rawH = CGFloat(CVPixelBufferGetHeight(pixelBuffer))
-        let swapUI = Self.swapsDimensions(for: uiOrient)
-        let uiBufW = swapUI ? rawH : rawW
-        let uiBufH = swapUI ? rawW : rawH
-        let scale = max(sz.width / uiBufW, sz.height / uiBufH)
-        let offsetX = (sz.width - uiBufW * scale) / 2
-        let offsetY = (sz.height - uiBufH * scale) / 2
+        var usedOrient = primaryOrient
+        var probed = false
+        var pass = runVision(pixelBuffer: pixelBuffer, rawSize: rawSize, viewSize: sz, previewAngle: previewAngle, ocrOrient: usedOrient)
 
-        let cgOrient = Self.cgOrientation(for: ocrOrient)
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: cgOrient)
-        try? handler.perform([textRequest])
-
-        var rawLines: [RawLine] = []
-        for obs in textRequest.results ?? [] {
-            guard let cand = obs.topCandidates(1).first else { continue }
-            let text = cand.string
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.count >= 2, text.filter({ $0.isLetter }).count >= 2 else { continue }
-
-            let b = obs.boundingBox
-            let mapped: CGRect
-            if !portraitLockedLandscape {
-                mapped = CGRect(
-                    x: b.minX * uiBufW * scale + offsetX,
-                    y: (1.0 - b.maxY) * uiBufH * scale + offsetY,
-                    width: b.width * uiBufW * scale,
-                    height: b.height * uiBufH * scale
-                )
-            } else if physOrient == .landscapeRight {
-                // Physical Island LEFT (OCR .up), UI still portrait (.right): map back to portrait view coords!
-                mapped = CGRect(
-                    x: b.minY * uiBufW * scale + offsetX,
-                    y: b.minX * uiBufH * scale + offsetY,
-                    width: b.height * uiBufW * scale,
-                    height: b.width * uiBufH * scale
-                )
-            } else {
-                // Physical Island RIGHT (OCR .down), UI still portrait (.right)
-                mapped = CGRect(
-                    x: (1.0 - b.maxY) * uiBufW * scale + offsetX,
-                    y: (1.0 - b.maxX) * uiBufH * scale + offsetY,
-                    width: b.height * uiBufW * scale,
-                    height: b.width * uiBufH * scale
-                )
+        // Smart auto-orientation fallback: if primary returns 0 usable lines and screen isn't actively tracking text,
+        // probe the other major orientations right on this same frame! Zero blind spots in ANY hold or flat angle.
+        if pass.lines.isEmpty && (tracked.isEmpty || now.timeIntervalSince(lastAnyHitAt) > 1.3) {
+            let fallbackOrder: [UIInterfaceOrientation] = [.landscapeRight, .landscapeLeft, .portrait]
+            for candidate in fallbackOrder where candidate != primaryOrient {
+                let tryPass = runVision(pixelBuffer: pixelBuffer, rawSize: rawSize, viewSize: sz, previewAngle: previewAngle, ocrOrient: candidate)
+                if !tryPass.lines.isEmpty {
+                    usedOrient = candidate
+                    pass = tryPass
+                    probed = true
+                    break
+                }
             }
-
-            if portraitLockedLandscape {
-                if mapped.height < 22 || mapped.width < 11 { continue }
-                if mapped.width > mapped.height * 2.2 { continue }
-            } else {
-                if mapped.width < 22 || mapped.height < 11 { continue }
-                if mapped.height > mapped.width * 2.2 { continue }
-                if mapped.maxY < 56 { continue }
-            }
-            if mapped.maxX < 8 || mapped.minX > sz.width - 8 { continue }
-            rawLines.append(RawLine(text: text, rect: mapped))
         }
 
-        let paragraphs = portraitLockedLandscape
-            ? rawLines.map { MergedParagraph(lines: [$0.text], rect: $0.rect, avgLineHeight: $0.rect.width, lastLineRect: $0.rect) }
-            : mergeLinesIntoParagraphs(rawLines)
+        let rotationDeg = pass.rotationDeg
+        let isQuarterTurn = abs(abs(rotationDeg) - 90) < 1
+
+        if !pass.lines.isEmpty {
+            lastAnyHitAt = now
+            if lastActiveOcrOrient != usedOrient {
+                lastActiveOcrOrient = usedOrient
+                // Clear old boxes from the previous orientation so they don't sit crooked!
+                tracked.removeAll()
+            }
+        }
+
+        let paragraphs: [MergedParagraph] = isQuarterTurn
+            ? pass.lines.map { MergedParagraph(lines: [$0.text], rect: $0.rect, avgLineHeight: $0.rect.width, lastLineRect: $0.rect) }
+            : (abs(rotationDeg) < 1 ? mergeLinesIntoParagraphs(pass.lines)
+               : pass.lines.map { MergedParagraph(lines: [$0.text], rect: $0.rect, avgLineHeight: $0.rect.height, lastLineRect: $0.rect) })
 
         var unseenCandidates: [(text: String, area: CGFloat)] = []
         var matched = Set<Int>()
@@ -711,7 +900,6 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 matched.insert(bestIdx)
                 let prev = tracked[bestIdx]
                 let sim = textSimilarity(prev.source, src)
-                // Keep size & locked font size rock-solid once created; only translate center when panning!
                 let nextRect = stabilizePositionOnly(prev.rect, p.rect)
                 let nextSrc = (sim < 0.68 && cached != nil) ? src : prev.source
                 let nextDst: String
@@ -725,6 +913,7 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 tracked[bestIdx].source = nextSrc
                 tracked[bestIdx].translated = nextDst
                 tracked[bestIdx].rect = nextRect
+                tracked[bestIdx].rotationDeg = rotationDeg
                 tracked[bestIdx].lastSeen = now
                 if nextDst.isEmpty && cached == nil {
                     queueUnseen(src, lang: lang, area: p.rect.width * p.rect.height, now: now, into: &unseenCandidates)
@@ -732,7 +921,7 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
             } else {
                 let font = OverlayBlock.quantizedFontSize(
                     avgLineHeight: p.avgLineHeight,
-                    rectHeight: portraitLockedLandscape ? p.rect.width : p.rect.height,
+                    rectHeight: isQuarterTurn ? p.rect.width : p.rect.height,
                     lineCount: p.lines.count
                 )
                 tracked.append(OverlayBlock(
@@ -741,7 +930,7 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                     translated: cached ?? "",
                     rect: p.rect,
                     lockedFontSize: font,
-                    rotationDeg: textRotationDeg,
+                    rotationDeg: rotationDeg,
                     lastSeen: now
                 ))
                 matched.insert(tracked.count - 1)
@@ -753,7 +942,35 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
 
         // Since OCR runs every 0.65s, grace window = 1.4s prevents blinking between slow calm scans
         tracked.removeAll { now.timeIntervalSince($0.lastSeen) > 1.4 }
-        onOverlays?(tracked.filter { !$0.translated.isEmpty })
+        let visible = tracked.filter { !$0.translated.isEmpty }
+        onOverlays?(visible)
+
+        // Compact diagnostic log (capped via os.Logger only)
+        if !pass.lines.isEmpty || now.timeIntervalSince(lastEmptyDiagAt) >= 2.0 {
+            if pass.lines.isEmpty { lastEmptyDiagAt = now }
+            let sample = pass.lines.first.map {
+                String(format: "'%@' @(%.0f,%.0f %.0fx%.0f)", String($0.text.prefix(18)), $0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height)
+            } ?? "none"
+            let err = pass.errorMsg.map { " err=\($0)" } ?? ""
+            Self.recordDiag(
+                String(
+                    format: "ui=%@ prevDeg=%.0f g=(%.2f,%.2f) mot=%@ ocr=%@ probe=%d rot=%.0f obs=%d kept=%d tr=%d sz=%.0fx%.0f %@%@",
+                    Self.orientName(uiOrient),
+                    previewAngle,
+                    grav.0, grav.1,
+                    Self.orientName(motionOrient),
+                    Self.orientName(usedOrient),
+                    probed ? 1 : 0,
+                    rotationDeg,
+                    pass.rawObsCount,
+                    pass.lines.count,
+                    visible.count,
+                    sz.width, sz.height,
+                    sample,
+                    err
+                )
+            )
+        }
 
         if !unseenCandidates.isEmpty && config.isConfigured {
             var seenKeys = Set<String>()
@@ -838,7 +1055,7 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         let keys = items.map { cacheKey($0, lang) }
-        httpSession.dataTask(with: req) { [weak self] data, resp, _ in
+        httpSession.dataTask(with: req) { [weak self] data, resp, err in
             guard let self else { return }
             let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
             guard status == 200,
@@ -848,6 +1065,7 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                   let msg = choices.first?["message"] as? [String: Any],
                   let content = msg["content"] as? String
             else {
+                Self.recordDiag("MT fail status=\(status) items=\(items.count) err=\(err?.localizedDescription ?? "none")")
                 self.ocrQueue.async {
                     let until = Date().addingTimeInterval(1.0)
                     for k in keys {
@@ -862,6 +1080,7 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                 .components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
+            Self.recordDiag("MT ok status=200 in=\(items.count) out=\(lines.count)")
 
             self.ocrQueue.async {
                 for k in keys { self.inFlight.remove(k) }
@@ -887,12 +1106,7 @@ private final class CameraOCRController: UIViewController, AVCaptureVideoDataOut
                         self.failedUntil[keys[idx]] = until
                     }
                 }
-                if !self.frozen {
-                    self.onOverlays?(self.tracked.filter { !$0.translated.isEmpty })
-                } else {
-                    // Still populate newly arrived translations for already-frozen boxes!
-                    self.onOverlays?(self.tracked.filter { !$0.translated.isEmpty })
-                }
+                self.onOverlays?(self.tracked.filter { !$0.translated.isEmpty })
             }
         }.resume()
     }

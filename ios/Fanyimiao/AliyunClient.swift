@@ -34,6 +34,7 @@ final class AliyunClient {
     private var lastPreviewMs = Date.distantPast
     private var lastPreviewText = ""
     private var streamGen = 0
+    private var pendingAudio: [Data] = [] // Real PCM buffer while WebSocket handshakes so zero opening syllables drop!
     private let lock = NSLock()
 
     var isConnected: Bool { asrReady && asrTask != nil }
@@ -91,7 +92,13 @@ final class AliyunClient {
     func sendAudioChunk(_ pcm16k: Data) {
         guard !pcm16k.isEmpty else { return }
         guard let ws = asrTask, asrReady else {
-            if !manuallyClosed && !asrConnecting && asrTask == nil && Date().timeIntervalSince(lastReconnect) > 1.5 {
+            // Buffer REAL opening audio while connecting so pressing Mic captures from millisecond 0!
+            lock.lock()
+            if pendingAudio.count < 100 { // up to 4 s @ 40 ms
+                pendingAudio.append(pcm16k)
+            }
+            lock.unlock()
+            if !manuallyClosed && !asrConnecting && asrTask == nil && Date().timeIntervalSince(lastReconnect) > 1.0 {
                 lastReconnect = Date()
                 connect()
             }
@@ -115,6 +122,9 @@ final class AliyunClient {
         ttsReady = false
         asrTask = nil
         cancelActive()
+        lock.lock()
+        pendingAudio.removeAll()
+        lock.unlock()
         if let ws = oldWs {
             if wasReady {
                 let finish: [String: Any] = [
@@ -163,6 +173,14 @@ final class AliyunClient {
         case "task-started":
             asrConnecting = false
             asrReady = true
+            // Flush every buffered opening syllable straight into ASR immediately!
+            lock.lock()
+            let buffered = pendingAudio
+            pendingAudio.removeAll()
+            lock.unlock()
+            for chunk in buffered {
+                ws.send(.data(chunk)) { _ in }
+            }
         case "result-generated":
             guard let payload = json["payload"] as? [String: Any],
                   let output = payload["output"] as? [String: Any],

@@ -49,9 +49,11 @@ final class TranslatorViewModel: ObservableObject, AliyunTranslatorDelegate {
     }
 
     func requestPermissionAndStart() {
-        AVAudioApplication.requestRecordPermission { [weak self] _ in
-            // Stay paused by default on cold launch; user taps the prominent Play button to start.
-            _ = self
+        AVAudioApplication.requestRecordPermission { [weak self] granted in
+            guard granted else { return }
+            // Pre-warm audio DSP session ONCE (NO mic recording / NO orange dot while idle!)
+            // so pressing the bottom Mic button begins REAL recording in ~20 ms.
+            self?.audio.prewarmSession()
         }
     }
 

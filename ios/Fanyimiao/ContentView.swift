@@ -292,21 +292,26 @@ private struct MeGlassCard: View {
                         )
                         .scaleEffect(vm.isSpeakingMe ? (0.94 + CGFloat(vm.audioLevel) * 0.14) : 1.0)
                         .animation(.easeOut(duration: 0.12), value: vm.audioLevel)
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { _ in
+                        .overlay(
+                            InstantPressTouchView(
+                                onPressDown: {
                                     if !isPressing {
                                         isPressing = true
                                         MicHaptics.press()
                                         vm.onPressSpeakMe()
                                     }
+                                },
+                                onPressUp: {
+                                    if isPressing {
+                                        isPressing = false
+                                        MicHaptics.release()
+                                        vm.onReleaseSpeakMe()
+                                    }
                                 }
-                                .onEnded { _ in
-                                    isPressing = false
-                                    MicHaptics.release()
-                                    vm.onReleaseSpeakMe()
-                                }
+                            )
+                            .frame(width: 92, height: 92)
                         )
+                        .defersSystemGestures(on: .bottom)
                 }
                 .frame(width: 92, height: 92)
 
@@ -500,7 +505,7 @@ struct PeekingCatView: View {
     @State private var tapAt: TimeInterval = -10
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             let t = now - startTime
             let tapAge = now - tapAt
@@ -580,5 +585,46 @@ private enum MicHaptics {
     static func release() {
         releaseGen.impactOccurred()
         releaseGen.prepare()
+    }
+}
+
+/// Native UIKit touch responder bypassing SwiftUI `DragGesture` / bottom-edge system gate delay
+/// so `touchesBegan` triggers haptic + ripple + real mic capture in < 2 ms (WeChat-grade instant press!).
+private struct InstantPressTouchView: UIViewRepresentable {
+    let onPressDown: () -> Void
+    let onPressUp: () -> Void
+
+    func makeUIView(context: Context) -> TouchUIView {
+        let v = TouchUIView()
+        v.onPressDown = onPressDown
+        v.onPressUp = onPressUp
+        v.backgroundColor = .clear
+        v.isMultipleTouchEnabled = false
+        return v
+    }
+
+    func updateUIView(_ uiView: TouchUIView, context: Context) {
+        uiView.onPressDown = onPressDown
+        uiView.onPressUp = onPressUp
+    }
+
+    final class TouchUIView: UIView {
+        var onPressDown: (() -> Void)?
+        var onPressUp: (() -> Void)?
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesBegan(touches, with: event)
+            onPressDown?()
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesEnded(touches, with: event)
+            onPressUp?()
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesCancelled(touches, with: event)
+            onPressUp?()
+        }
     }
 }

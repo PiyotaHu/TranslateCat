@@ -68,6 +68,7 @@ class AliyunFunAsrClient(
     private var previewJob: Job? = null
     private val streamGen = AtomicLong(0L)
     private val lastReconnectMs = AtomicLong(0L)
+    private val pendingAudio = ArrayDeque<ByteArray>() // Real PCM pre-buffer while WS handshakes
     @Volatile
     private var manuallyClosed = false
     private var taskId = ""
@@ -159,11 +160,14 @@ class AliyunFunAsrClient(
         if (pcm16k.isEmpty()) return
         val ws = asrSocket
         if (ws == null || !asrReady) {
+            synchronized(pendingAudio) {
+                if (pendingAudio.size < 100) pendingAudio.addLast(pcm16k)
+            }
             // Self-heal transparently ONLY if no connection attempt is currently in flight
             if (!manuallyClosed && !asrConnecting && ws == null) {
                 val now = System.currentTimeMillis()
                 val last = lastReconnectMs.get()
-                if (now - last >= 1500L && lastReconnectMs.compareAndSet(last, now)) {
+                if (now - last >= 1000L && lastReconnectMs.compareAndSet(last, now)) {
                     connect()
                 }
             }
@@ -186,6 +190,7 @@ class AliyunFunAsrClient(
         asrConnecting = false
         ttsReady = false
         asrSocket = null
+        synchronized(pendingAudio) { pendingAudio.clear() }
         previewJob?.cancel()
         streamGen.incrementAndGet()
         oldSocket?.let { ws ->
@@ -219,6 +224,15 @@ class AliyunFunAsrClient(
             "task-started" -> {
                 asrConnecting = false
                 asrReady = true
+                // Flush every buffered opening syllable straight into ASR immediately!
+                val buffered = synchronized(pendingAudio) {
+                    val copy = pendingAudio.toList()
+                    pendingAudio.clear()
+                    copy
+                }
+                buffered.forEach { chunk ->
+                    ws.send(chunk.toByteString(0, chunk.size))
+                }
             }
             "result-generated" -> {
                 val sentence = json.optJSONObject("payload")

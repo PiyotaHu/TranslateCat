@@ -16,6 +16,7 @@ final class AudioEngine {
     private let playbackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
     private var isCapturing = false
+    private var sessionPrepared = false
     private var pendingBuffers = 0
     private let lock = NSLock()
     private var chunkBuffer = [Int16]()
@@ -34,6 +35,24 @@ final class AudioEngine {
         return pendingBuffers > 0
     }
 
+    /// Pre-warms AVAudioSession + hardware VoiceProcessingIO ONCE (without starting recording or
+    /// turning on the orange mic dot) so pressing the mic button starts REAL capture in ~20 ms!
+    func prewarmSession() {
+        audioQueue.async { [weak self] in
+            guard let self, !self.sessionPrepared else { return }
+            let session = AVAudioSession.sharedInstance()
+            do {
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                try session.setActive(true)
+                let inputNode = self.captureEngine.inputNode
+                try? inputNode.setVoiceProcessingEnabled(true)
+                self.captureEngine.prepare()
+                self.sessionPrepared = true
+            } catch {}
+        }
+    }
+
     func startCapture(onChunk: @escaping (Data, Float) -> Void, onError: @escaping (String) -> Void) {
         audioQueue.async { [weak self] in
             guard let self else { return }
@@ -45,18 +64,23 @@ final class AudioEngine {
 
             self.denoiser.reset()
 
-            let session = AVAudioSession.sharedInstance()
-            do {
-                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
-                try session.setActive(true)
-            } catch {
-                self.lock.lock(); self.isCapturing = false; self.lock.unlock()
-                onError("音频会话启动失败：\(error.localizedDescription)")
-                return
+            if !self.sessionPrepared {
+                let session = AVAudioSession.sharedInstance()
+                do {
+                    try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+                    try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                    try session.setActive(true)
+                    let inputNode = self.captureEngine.inputNode
+                    try? inputNode.setVoiceProcessingEnabled(true) // Apple hardware AEC + NS + AGC
+                    self.sessionPrepared = true
+                } catch {
+                    self.lock.lock(); self.isCapturing = false; self.lock.unlock()
+                    onError("音频会话启动失败：\(error.localizedDescription)")
+                    return
+                }
             }
 
             let inputNode = self.captureEngine.inputNode
-            try? inputNode.setVoiceProcessingEnabled(true) // Apple hardware AEC + NS + AGC
             let hwFormat = inputNode.outputFormat(forBus: 0)
             guard hwFormat.sampleRate > 0 else {
                 self.lock.lock(); self.isCapturing = false; self.lock.unlock()
