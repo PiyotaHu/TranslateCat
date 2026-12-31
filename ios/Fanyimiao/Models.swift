@@ -90,6 +90,20 @@ enum Direction {
     case meToThem
 }
 
+enum TtsVoice: String, CaseIterable, Identifiable, Codable {
+    case female = "Serena"
+    case male = "Ethan"
+
+    var id: String { rawValue }
+    var voiceId: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .female: return "女声 · 沉稳 (Serena)"
+        case .male: return "男声 · 沉稳 (Ethan)"
+        }
+    }
+}
+
 struct TranslatorConfig: Codable, Equatable {
     var region: AliyunRegion = .cnBeijing
     var modelProfile: TranslatorModelProfile = .funAsrTurbo
@@ -97,7 +111,28 @@ struct TranslatorConfig: Codable, Equatable {
     var workspaceId: String = ""
     var customBaseUrl: String = ""
     var targetLang: TargetLang = .de
+    var ttsVoice: TtsVoice = .female
+    var inboundThreshold: Double = 0.06
     var enhancedDenoise: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case region, modelProfile, apiKey, workspaceId, customBaseUrl, targetLang, ttsVoice, inboundThreshold, enhancedDenoise
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        region = try c.decodeIfPresent(AliyunRegion.self, forKey: .region) ?? .cnBeijing
+        modelProfile = try c.decodeIfPresent(TranslatorModelProfile.self, forKey: .modelProfile) ?? .funAsrTurbo
+        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+        workspaceId = try c.decodeIfPresent(String.self, forKey: .workspaceId) ?? ""
+        customBaseUrl = try c.decodeIfPresent(String.self, forKey: .customBaseUrl) ?? ""
+        targetLang = try c.decodeIfPresent(TargetLang.self, forKey: .targetLang) ?? .de
+        ttsVoice = try c.decodeIfPresent(TtsVoice.self, forKey: .ttsVoice) ?? .female
+        inboundThreshold = try c.decodeIfPresent(Double.self, forKey: .inboundThreshold) ?? 0.06
+        enhancedDenoise = try c.decodeIfPresent(Bool.self, forKey: .enhancedDenoise) ?? true
+    }
 
     var isConfigured: Bool {
         !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

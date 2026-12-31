@@ -315,7 +315,11 @@ class AliyunCascadeClient(
                         .put(
                             "session",
                             JSONObject()
-                                .put("voice", "Cherry")
+                                .put("voice", config.ttsVoice.voiceId)
+                                .put(
+                                    "instructions",
+                                    "Speak calmly, steadily, and naturally in a composed, polite tone. Do not sound overly excited.",
+                                )
                                 .put("mode", "commit")
                                 .put("language_type", "Auto")
                                 .put("response_format", "pcm")

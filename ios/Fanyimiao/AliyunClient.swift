@@ -303,7 +303,8 @@ final class AliyunClient {
             "event_id": "evt_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))",
             "type": "session.update",
             "session": [
-                "voice": "Cherry",
+                "voice": config.ttsVoice.voiceId,
+                "instructions": "Speak calmly, steadily, and naturally in a composed, polite tone. Do not sound overly excited.",
                 "mode": "commit",
                 "language_type": "Auto",
                 "response_format": "pcm",

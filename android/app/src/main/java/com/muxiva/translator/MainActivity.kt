@@ -1,6 +1,7 @@
 package com.muxiva.translator
 
 import android.Manifest
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -52,6 +53,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(showOpenEye) {
+                    requestedOrientation = if (showOpenEye) {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
+                }
+
                 if (showOpenEye) {
                     OpenEyeScreen(
                         config = state.config,
@@ -67,6 +76,7 @@ class MainActivity : ComponentActivity() {
                         onSelectTargetLang = vm::setTargetLang,
                         onPressSpeakMe = vm::onPressSpeakMe,
                         onReleaseSpeakMe = vm::onReleaseSpeakMe,
+                        onReplayLastOutbound = vm::replayLastOutbound,
                         onOpenEye = {
                             vm.pauseForOpenEye()
                             showOpenEye = true

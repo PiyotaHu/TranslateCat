@@ -11,7 +11,7 @@ struct ContentView: View {
             AmbientIceBackground()
 
             VStack(spacing: 14) {
-                // Top bar: strictly floating eye + gear icons
+                // Top bar: airy left margin for 3D peeking kitten + minimal eye & gear icons on right
                 HStack(spacing: 10) {
                     Spacer()
                     CircleGlassButton(systemName: "eye.fill", tint: Color(hex: 0x2B7DE9)) {
@@ -22,11 +22,18 @@ struct ContentView: View {
                         showSettings = true
                     }
                 }
+                .padding(.top, 18)
                 .padding(.horizontal, 2)
 
-                // Top Card: Them (DE/EN -> ZH live line-by-line subtitles + Pause || + big waveform)
-                ThemGlassCard()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Top Card: Them — with body-locked 3D loaf kitten draped over top-left glass rim
+                ZStack(alignment: .topLeading) {
+                    ThemGlassCard()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    PeekingCatView(audioLevel: vm.isListeningThem ? vm.audioLevel : 0)
+                        .offset(x: 20, y: -74)
+                        .zIndex(2)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 // Bottom Card: Me (Push-to-Talk ZH -> DE/EN with water ripples + dual waveforms + haptics)
                 MeGlassCard()
@@ -150,12 +157,30 @@ private struct MeGlassCard: View {
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Text(
-                    !vm.meTranslatedText.isEmpty ? vm.meTranslatedText
-                        : (vm.isSpeakingMe ? "正在听你说中文…" : "…")
-                )
-                .font(.system(size: vm.meTranslatedText.isEmpty ? 18 : 24, weight: .semibold))
-                .foregroundStyle(vm.meTranslatedText.isEmpty ? Color(hex: 0x274B74).opacity(0.45) : Color(hex: 0x0F1E33))
+                HStack(alignment: .top, spacing: 10) {
+                    Text(
+                        !vm.meTranslatedText.isEmpty ? vm.meTranslatedText
+                            : (vm.isSpeakingMe ? "正在听你说中文…" : "…")
+                    )
+                    .font(.system(size: vm.meTranslatedText.isEmpty ? 18 : 24, weight: .semibold))
+                    .foregroundStyle(vm.meTranslatedText.isEmpty ? Color(hex: 0x274B74).opacity(0.45) : Color(hex: 0x0F1E33))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if vm.canReplayLastOutbound && !vm.meTranslatedText.isEmpty {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            vm.replayLastOutbound()
+                        } label: {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color(hex: 0x2B7DE9))
+                                .frame(width: 32, height: 32)
+                                .background(.white.opacity(0.72), in: Circle())
+                                .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1))
+                        }
+                        .accessibilityLabel("重播")
+                    }
+                }
 
                 if !vm.meOriginalText.isEmpty {
                     Text(vm.meOriginalText)
@@ -385,5 +410,77 @@ extension Color {
             green: Double((hex >> 8) & 0xFF) / 255.0,
             blue: Double(hex & 0xFF) / 255.0
         )
+    }
+}
+
+/// Articulated 2-layer 3D loaf kitten draped cozily over the top-left frosted-glass card rim:
+/// - `cat_body` (shoulders, fluffy chest, BOTH draped paws) stays 100% pixel-frozen!
+/// - `cat_head_open` / `cat_head_blink` rotates smoothly at 120Hz ProMotion around the exact neck pivot
+/// - Swaps cleanly to `cat_wave` during lucky-cat paw waves (or anytime user taps!)
+struct PeekingCatView: View {
+    let audioLevel: Float
+    @State private var startTime = Date().timeIntervalSinceReferenceDate
+    @State private var tapAt: TimeInterval = -10
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            let now = timeline.date.timeIntervalSinceReferenceDate
+            let t = now - startTime
+            let tapAge = now - tapAt
+            let inTap = tapAge >= 0 && tapAge < 1.35
+
+            // Smooth natural blink every 3.6s (+ occasional double blink every 10.8s)
+            let bCycle = t.truncatingRemainder(dividingBy: 3.6)
+            let dbCycle = t.truncatingRemainder(dividingBy: 10.8)
+            let blinking = (inTap && tapAge < 0.36) || bCycle < 0.16 || (dbCycle > 0.25 && dbCycle < 0.40)
+
+            // Lucky-cat wave window (every 8.4s, or immediately on tap!)
+            let wCycle = t.truncatingRemainder(dividingBy: 8.4)
+            let idleWave = (wCycle > 2.6 && wCycle < 3.05) || (wCycle > 3.22 && wCycle < 3.72)
+            let tapWave = inTap && ((tapAge < 0.30) || (tapAge > 0.44 && tapAge < 0.80))
+            let waving = idleWave || tapWave
+
+            // Butter-smooth 120Hz HEAD-ONLY tilt around neck pivot (body & paws NEVER move!)
+            let tilt: Double = {
+                if waving { return 0 }
+                if inTap {
+                    return sin((tapAge - 0.8) * 9.0) * 5.2 * max(0, 1.0 - max(0, tapAge - 0.8) / 0.55)
+                }
+                return sin(t * 0.95) * 4.8 + sin(t * 0.43) * 1.4
+            }()
+
+            // Gentle 1.5pt breathing bob ONLY on the head!
+            let headBob = CGFloat(sin(t * 2.1)) * 0.9
+
+            ZStack {
+                if waving {
+                    Image("cat_wave")
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                } else {
+                    // Static frozen body + draped paws
+                    Image("cat_body")
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                    // Smoothly rotating head only!
+                    Image(blinking ? "cat_head_blink" : "cat_head_open")
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .offset(y: headBob)
+                        .rotationEffect(.degrees(tilt), anchor: UnitPoint(x: 0.422, y: 0.670))
+                }
+            }
+            .frame(width: 86, height: 88)
+            .shadow(color: Color(hex: 0x1A4B8A).opacity(0.16), radius: 5, x: 0, y: 3)
+        }
+        .frame(width: 86, height: 88)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+            tapAt = Date().timeIntervalSinceReferenceDate
+        }
     }
 }

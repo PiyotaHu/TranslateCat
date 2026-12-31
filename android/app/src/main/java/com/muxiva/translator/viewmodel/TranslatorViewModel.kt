@@ -23,6 +23,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Coordinates AudioCapture -> MuxivaBridge (audio gate + generation fence) ->
@@ -45,7 +49,15 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     private var outboundEndGuardJob: Job? = null
     private var pttReleaseJob: Job? = null
+    private var wavSaveJob: Job? = null
+    private var userPausedThem = false
     private var hasPermission = false
+
+    // Local 3-turn WAV cache for instant zero-cost replay of what I just said
+    private val currentOutboundPcm = ByteArrayOutputStream()
+    private var lastOutboundWavFile: File? = null
+    private val maxCachedWavs = 3
+    private val ttsCacheDir: File = File(application.cacheDir, "tts_history").apply { mkdirs() }
 
     private val _uiState = MutableStateFlow(
         TranslatorUiState(
@@ -81,7 +93,8 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             previous.workspaceId != newConfig.workspaceId ||
             previous.region != newConfig.region ||
             previous.modelProfile != newConfig.modelProfile ||
-            previous.customBaseUrl != newConfig.customBaseUrl
+            previous.customBaseUrl != newConfig.customBaseUrl ||
+            previous.ttsVoice != newConfig.ttsVoice
 
         if (needsReconnect) {
             disconnectAll()
@@ -148,7 +161,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
      * Cleanly resume live listening & reconnect any stale sockets upon returning from Open-Eye mode.
      */
     fun resumeAfterOpenEye() {
-        if (!hasPermission || !_uiState.value.config.isConfigured) return
+        if (!hasPermission || !_uiState.value.config.isConfigured || userPausedThem) return
         // Force fresh socket handshake if closed while in camera mode
         funAsrInbound?.let { if (!it.isConnected()) it.connect() }
         funAsrOutbound?.let { if (!it.isConnected()) it.connect() }
@@ -197,8 +210,10 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         }
         pttReleaseJob?.cancel()
         if (_uiState.value.isListeningThem && !_uiState.value.isSpeakingMe) {
+            userPausedThem = true
             stopAllAudio()
         } else {
+            userPausedThem = false
             startListeningThem()
         }
     }
@@ -248,6 +263,19 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun resumeListeningThemKeepPlayback() {
         if (!hasPermission) return
+        if (userPausedThem) {
+            // Respect user's explicit pause on the top card; stop mic while letting outbound TTS finish!
+            capture.stop()
+            _uiState.update {
+                it.copy(
+                    isListeningThem = false,
+                    isSpeakingMe = false,
+                    audioLevel = 0f,
+                    waveBars = List(7) { 0f },
+                )
+            }
+            return
+        }
         bridge.setDirection(Direction.THEM_TO_ME)
         _uiState.update {
             it.copy(isListeningThem = true, isSpeakingMe = false, connectionError = null)
@@ -286,6 +314,8 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
+        synchronized(currentOutboundPcm) { currentOutboundPcm.reset() }
+        wavSaveJob?.cancel()
         ensureCaptureRunning()
         _uiState.update {
             it.copy(
@@ -293,6 +323,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                 isListeningThem = false,
                 meTranslatedText = "",
                 meOriginalText = "",
+                canReplayLastOutbound = false,
                 connectionError = null,
             )
         }
@@ -305,12 +336,17 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         startListeningThem()
     }
 
+    private var inboundGateOpenUntilMs = 0L
+    private var inboundSilenceTailLeft = 0
+    private val silenceChunk = ByteArray(1280)
+
     private fun ensureCaptureRunning() {
         capture.start(
             scope = viewModelScope,
             onChunk = { pcm, level ->
-                // Deadzone keeps bars flat when silent; lively response even on normal speaking volume
-                val gated = if (level < 0.025f) 0f else ((level - 0.025f) / 0.55f).coerceIn(0f, 1f)
+                val th = _uiState.value.config.inboundThreshold.coerceIn(0.02f, 0.18f)
+                val barDeadzone = (th * 0.65f).coerceIn(0.015f, 0.10f)
+                val gated = if (level < barDeadzone) 0f else ((level - barDeadzone) / 0.55f).coerceIn(0f, 1f)
                 val punchy = kotlin.math.sqrt(gated.toDouble()).toFloat()
                 _uiState.update { state ->
                     val nextBars = if (state.waveBars.size >= 7) {
@@ -323,9 +359,24 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
                 val gate = bridge.gateMicChunk()
                 when (gate.decision) {
                     MicGateDecision.FORWARD_THEM_TO_ME -> {
-                        funAsrInbound?.sendAudioChunk(pcm)
-                        realtimeInbound?.sendAudioChunk(pcm)
-                        cascadeInbound?.sendAudioChunk(pcm)
+                        val now = System.currentTimeMillis()
+                        if (level >= th) {
+                            inboundGateOpenUntilMs = now + 450L
+                            inboundSilenceTailLeft = 8 // 320 ms silence flush after speech ends
+                        }
+                        when {
+                            now < inboundGateOpenUntilMs -> {
+                                funAsrInbound?.sendAudioChunk(pcm)
+                                realtimeInbound?.sendAudioChunk(pcm)
+                                cascadeInbound?.sendAudioChunk(pcm)
+                            }
+                            inboundSilenceTailLeft > 0 -> {
+                                inboundSilenceTailLeft -= 1
+                                funAsrInbound?.sendAudioChunk(silenceChunk)
+                                realtimeInbound?.sendAudioChunk(silenceChunk)
+                                cascadeInbound?.sendAudioChunk(silenceChunk)
+                            }
+                        }
                     }
                     MicGateDecision.FORWARD_ME_TO_THEM -> {
                         funAsrOutbound?.sendAudioChunk(pcm)
@@ -436,8 +487,94 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun replayLastOutbound() {
+        val file = lastOutboundWavFile ?: return
+        if (!file.exists()) return
+        viewModelScope.launch {
+            val wavBytes = runCatching { file.readBytes() }.getOrNull() ?: return@launch
+            if (wavBytes.size <= 44) return@launch
+            val pcm = wavBytes.copyOfRange(44, wavBytes.size)
+            player.flushAndPause()
+            outboundEndGuardJob?.cancel()
+            bridge.setOutboundSpeaking(true)
+            _uiState.update { it.copy(isPlayingOutput = true) }
+            var offset = 0
+            while (offset < pcm.size) {
+                val end = minOf(pcm.size, offset + 4096)
+                player.writePcm(pcm.copyOfRange(offset, end))
+                offset = end
+            }
+            outboundEndGuardJob = viewModelScope.launch {
+                while (player.isPlaying()) {
+                    delay(120L)
+                }
+                delay(350L)
+                bridge.setOutboundSpeaking(false)
+                _uiState.update { it.copy(isPlayingOutput = false) }
+            }
+        }
+    }
+
+    private fun scheduleWavSave() {
+        wavSaveJob?.cancel()
+        wavSaveJob = viewModelScope.launch {
+            delay(450L)
+            val pcm = synchronized(currentOutboundPcm) { currentOutboundPcm.toByteArray() }
+            if (pcm.isNotEmpty()) {
+                saveAndPruneWav(pcm)
+            }
+        }
+    }
+
+    private fun saveAndPruneWav(pcm24k: ByteArray) {
+        runCatching {
+            val wav = buildWav(pcm24k, sampleRate = 24_000, channels = 1, bitsPerSample = 16)
+            val file = File(ttsCacheDir, "turn_${System.currentTimeMillis()}.wav")
+            file.writeBytes(wav)
+            lastOutboundWavFile = file
+            _uiState.update { it.copy(canReplayLastOutbound = true) }
+
+            // Keep ONLY the latest 3 WAV files; delete older turns automatically
+            val allWavs = ttsCacheDir.listFiles { f -> f.extension.equals("wav", ignoreCase = true) }
+                ?.sortedByDescending { it.name }
+                ?: emptyList()
+            if (allWavs.size > maxCachedWavs) {
+                allWavs.drop(maxCachedWavs).forEach { it.delete() }
+            }
+        }
+    }
+
+    private fun buildWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val byteRate = sampleRate * channels * (bitsPerSample / 8)
+        val blockAlign = (channels * (bitsPerSample / 8)).toShort()
+        val buf = ByteBuffer.allocate(44 + pcm.size).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+        buf.putInt(36 + pcm.size)
+        buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+        buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+        buf.putInt(16)
+        buf.putShort(1.toShort()) // PCM
+        buf.putShort(channels.toShort())
+        buf.putInt(sampleRate)
+        buf.putInt(byteRate)
+        buf.putShort(blockAlign)
+        buf.putShort(bitsPerSample.toShort())
+        buf.put("data".toByteArray(Charsets.US_ASCII))
+        buf.putInt(pcm.size)
+        buf.put(pcm)
+        return buf.array()
+    }
+
     override fun onAudioDelta(direction: Direction, pcm24k: ByteArray) {
         if (!bridge.shouldPlayAudio(direction)) return
+        if (direction == Direction.ME_TO_THEM) {
+            synchronized(currentOutboundPcm) {
+                if (currentOutboundPcm.size() < 3_000_000) {
+                    currentOutboundPcm.write(pcm24k)
+                }
+            }
+            scheduleWavSave()
+        }
         // Suppress mic echo for BOTH outbound DE/EN speech AND optional inbound Chinese playback
         outboundEndGuardJob?.cancel()
         bridge.setOutboundSpeaking(true)

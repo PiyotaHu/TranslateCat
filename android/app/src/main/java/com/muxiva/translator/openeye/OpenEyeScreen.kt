@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +95,7 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -149,6 +151,9 @@ fun OpenEyeScreen(
     var focusOffset by remember { mutableStateOf<Offset?>(null) }
     var focusToken by remember { mutableStateOf(0) }
     val lastOcrMs = remember { AtomicLong(0L) }
+    val latestRotationRef = remember { AtomicInteger(90) }
+    val analysisRef = remember { AtomicReference<ImageAnalysis?>(null) }
+    val configuration = LocalConfiguration.current
 
     LaunchedEffect(focusToken) {
         if (focusToken > 0) {
@@ -163,6 +168,18 @@ fun OpenEyeScreen(
     val busy = remember { AtomicBoolean(false) }
     val latestBitmapRef = remember { AtomicReference<Bitmap?>(null) }
     val trackedBlocks = remember { mutableListOf<OverlayTextLine>() }
+
+    // Keep CameraX targetRotation & clear stale boxes on portrait <-> landscape rotation
+    LaunchedEffect(configuration.orientation) {
+        previewViewRef?.display?.rotation?.let { rot ->
+            analysisRef.get()?.targetRotation = rot
+        }
+        synchronized(trackedBlocks) { trackedBlocks.clear() }
+        overlays = emptyList()
+        isFrozen = false
+        frozenBitmap = null
+        lastOcrMs.set(0L)
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -235,6 +252,7 @@ fun OpenEyeScreen(
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                             .build()
+                        analysisRef.set(analysis)
 
                         analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                             val nowMs = System.currentTimeMillis()
@@ -255,6 +273,7 @@ fun OpenEyeScreen(
                                 translator = translator,
                                 trackedBlocks = trackedBlocks,
                                 latestBitmapRef = latestBitmapRef,
+                                latestRotationRef = latestRotationRef,
                                 onUpdate = { updated -> overlays = updated },
                                 onDone = { busy.set(false) },
                                 launchBatch = { unseen, lang ->
@@ -528,8 +547,12 @@ fun OpenEyeScreen(
                                 lastOcrMs.set(0L)
                             } else {
                                 frozenBitmap = latestBitmapRef.get()?.let { raw ->
-                                    val mat = android.graphics.Matrix().apply { postRotate(90f) }
-                                    runCatching { Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, mat, true) }.getOrNull() ?: raw
+                                    val deg = latestRotationRef.get().toFloat()
+                                    if (deg == 0f) raw
+                                    else {
+                                        val mat = android.graphics.Matrix().apply { postRotate(deg) }
+                                        runCatching { Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, mat, true) }.getOrNull() ?: raw
+                                    }
                                 }
                                 isFrozen = true
                             }
@@ -654,6 +677,7 @@ private fun processFrame(
     translator: OpenEyeTranslator,
     trackedBlocks: MutableList<OverlayTextLine>,
     latestBitmapRef: AtomicReference<Bitmap?>,
+    latestRotationRef: AtomicInteger,
     onUpdate: (List<OverlayTextLine>) -> Unit,
     onDone: () -> Unit,
     launchBatch: (List<String>, OpenEyeTargetLang) -> Unit,
@@ -665,6 +689,7 @@ private fun processFrame(
     }
 
     val rotation = imageProxy.imageInfo.rotationDegrees
+    latestRotationRef.set(rotation)
     val rawBitmap = runCatching { imageProxy.toBitmap() }.getOrNull()
     if (rawBitmap == null) {
         imageProxy.close()

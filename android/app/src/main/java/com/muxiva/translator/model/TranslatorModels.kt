@@ -103,6 +103,12 @@ enum class Direction {
     ME_TO_THEM,
 }
 
+@Serializable
+enum class TtsVoice(val voiceId: String, val displayName: String) {
+    FEMALE("Serena", "女声 · 沉稳 (Serena)"),
+    MALE("Ethan", "男声 · 沉稳 (Ethan)"),
+}
+
 data class TranslatorConfig(
     val region: AliyunRegion = AliyunRegion.CN_BEIJING,
     val modelProfile: TranslatorModelProfile = TranslatorModelProfile.FUN_ASR_TURBO,
@@ -110,6 +116,8 @@ data class TranslatorConfig(
     val workspaceId: String = "",
     val customBaseUrl: String = "",
     val targetLang: TargetLang = TargetLang.DE,
+    val ttsVoice: TtsVoice = TtsVoice.FEMALE,
+    val inboundThreshold: Float = 0.06f,
     val playInboundZhAudio: Boolean = false,
     val enhancedDenoise: Boolean = true,
 ) {
@@ -127,6 +135,7 @@ data class TranslatorUiState(
     val themSourcePreview: String = "",
     val meTranslatedText: String = "",
     val meOriginalText: String = "",
+    val canReplayLastOutbound: Boolean = false,
     val connectionError: String? = null,
     val audioLevel: Float = 0f,
     val waveBars: List<Float> = List(7) { 0f },

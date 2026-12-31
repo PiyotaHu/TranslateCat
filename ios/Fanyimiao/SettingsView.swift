@@ -25,7 +25,31 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("播报音色（沉稳语气）") {
+                    Picker("音色", selection: $draft.ttsVoice) {
+                        ForEach(TtsVoice.allCases) { voice in
+                            Text(voice.displayName).tag(voice)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
                 Section("音频处理") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("上方收音门槛（防误触）")
+                            Spacer()
+                            Text(String(format: "%.2f", draft.inboundThreshold))
+                                .foregroundStyle(Color(hex: 0x2B7DE9))
+                                .fontWeight(.semibold)
+                        }
+                        Slider(value: $draft.inboundThreshold, in: 0.02...0.18, step: 0.01)
+                        HStack {
+                            Text("更灵敏").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Text("防误触更强").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Toggle("增强降噪 + 回声消除 (AEC)", isOn: $draft.enhancedDenoise)
                 }
 

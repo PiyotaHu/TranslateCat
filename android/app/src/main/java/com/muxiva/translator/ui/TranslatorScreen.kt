@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -81,6 +84,7 @@ fun TranslatorScreen(
     onSelectTargetLang: (TargetLang) -> Unit,
     onPressSpeakMe: () -> Unit,
     onReleaseSpeakMe: () -> Unit,
+    onReplayLastOutbound: () -> Unit,
     onOpenEye: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -98,11 +102,11 @@ fun TranslatorScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Top bar: strictly minimal eye (AR camera) + settings icons on the right
+            // Top bar: airy space on left for peeking 3D kitten, minimal eye + settings on right
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
+                    .padding(top = 18.dp, start = 2.dp, end = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -136,20 +140,30 @@ fun TranslatorScreen(
                 }
             }
 
-            // CARD 1 (TOP): Them — DE/EN -> Chinese subtitle (always listening, Pause || + big live wave)
-            ThemGlassCard(
-                hazeState = hazeState,
-                zhHistory = state.themZhHistory,
-                zhCurrent = state.themZhSubtitle,
-                sourcePreview = state.themSourcePreview,
-                isListening = state.isListeningThem,
-                waveBars = if (state.isListeningThem) state.waveBars else List(7) { 0f },
-                errorText = state.connectionError,
-                onTogglePause = onToggleListenThem,
+            // CARD 1 (TOP): Them — with animated orange kitten perched on top-left glass rim
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-            )
+            ) {
+                ThemGlassCard(
+                    hazeState = hazeState,
+                    zhHistory = state.themZhHistory,
+                    zhCurrent = state.themZhSubtitle,
+                    sourcePreview = state.themSourcePreview,
+                    isListening = state.isListeningThem,
+                    waveBars = if (state.isListeningThem) state.waveBars else List(7) { 0f },
+                    errorText = state.connectionError,
+                    onTogglePause = onToggleListenThem,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                PeekingCat(
+                    audioLevel = if (state.isListeningThem) state.audioLevel else 0f,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = 20.dp, y = (-74).dp),
+                )
+            }
 
             // CARD 2 (BOTTOM): Me — Push-to-Talk Chinese -> DE or EN voice playback
             MeGlassCard(
@@ -158,11 +172,13 @@ fun TranslatorScreen(
                 originalText = state.meOriginalText,
                 targetLang = state.config.targetLang,
                 isSpeaking = state.isSpeakingMe,
+                canReplay = state.canReplayLastOutbound,
                 audioLevel = if (state.isSpeakingMe) state.audioLevel else 0f,
                 waveBars = if (state.isSpeakingMe) state.waveBars else List(7) { 0f },
                 onSelectTargetLang = onSelectTargetLang,
                 onPressSpeak = onPressSpeakMe,
                 onReleaseSpeak = onReleaseSpeakMe,
+                onReplay = onReplayLastOutbound,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -305,11 +321,13 @@ private fun MeGlassCard(
     originalText: String,
     targetLang: TargetLang,
     isSpeaking: Boolean,
+    canReplay: Boolean,
     audioLevel: Float,
     waveBars: List<Float>,
     onSelectTargetLang: (TargetLang) -> Unit,
     onPressSpeak: () -> Unit,
     onReleaseSpeak: () -> Unit,
+    onReplay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -387,19 +405,44 @@ private fun MeGlassCard(
                 .weight(1f),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(
-                text = when {
-                    translatedText.isNotBlank() -> translatedText
-                    isSpeaking -> "正在听你说中文…"
-                    else -> "…"
-                },
-                color = if (translatedText.isNotBlank()) GlassColors.InkPrimary else GlassColors.InkMuted,
-                fontSize = if (translatedText.isNotBlank()) 24.sp else 18.sp,
-                lineHeight = 33.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 5,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    text = when {
+                        translatedText.isNotBlank() -> translatedText
+                        isSpeaking -> "正在听你说中文…"
+                        else -> "…"
+                    },
+                    color = if (translatedText.isNotBlank()) GlassColors.InkPrimary else GlassColors.InkMuted,
+                    fontSize = if (translatedText.isNotBlank()) 24.sp else 18.sp,
+                    lineHeight = 33.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (canReplay && translatedText.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xB8FFFFFF))
+                            .border(1.dp, Color(0xE6FFFFFF), CircleShape)
+                            .clickable(onClick = onReplay),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VolumeUp,
+                            contentDescription = "重播",
+                            tint = GlassColors.AccentBlue,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            }
             if (originalText.isNotBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(

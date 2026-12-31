@@ -22,6 +22,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -42,10 +44,11 @@ import androidx.compose.ui.unit.sp
 import com.muxiva.translator.model.AliyunRegion
 import com.muxiva.translator.model.TranslatorConfig
 import com.muxiva.translator.model.TranslatorModelProfile
+import com.muxiva.translator.model.TtsVoice
 import com.muxiva.translator.ui.theme.GlassColors
 
 /**
- * Clean light-blue frosted bottom sheet for DashScope credentials, region, and model selection.
+ * Clean light-blue frosted bottom sheet for DashScope credentials, voice, sensitivity, and model selection.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +64,8 @@ fun SettingsSheet(
     var apiKey by remember(currentConfig) { mutableStateOf(currentConfig.apiKey) }
     var workspaceId by remember(currentConfig) { mutableStateOf(currentConfig.workspaceId) }
     var customBaseUrl by remember(currentConfig) { mutableStateOf(currentConfig.customBaseUrl) }
+    var ttsVoice by remember(currentConfig) { mutableStateOf(currentConfig.ttsVoice) }
+    var inboundThreshold by remember(currentConfig) { mutableStateOf(currentConfig.inboundThreshold) }
     var enhancedDenoise by remember(currentConfig) { mutableStateOf(currentConfig.enhancedDenoise) }
 
     ModalBottomSheet(
@@ -104,6 +109,83 @@ fun SettingsSheet(
                         selected = model == option,
                         onClick = { model = option },
                     )
+                }
+            }
+
+            SectionLabel("播报音色（沉稳语气）")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TtsVoice.entries.forEach { option ->
+                    val selected = ttsVoice == option
+                    val shape = RoundedCornerShape(14.dp)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .background(if (selected) Color(0xD9FFFFFF) else Color(0x80FFFFFF))
+                            .border(
+                                1.dp,
+                                if (selected) GlassColors.AccentBlue.copy(alpha = 0.65f) else Color(0xAAFFFFFF),
+                                shape,
+                            )
+                            .clickable { ttsVoice = option }
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = option.displayName,
+                            color = if (selected) GlassColors.AccentBlue else GlassColors.InkPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xB8FFFFFF))
+                    .border(1.dp, Color(0xAAFFFFFF), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "上方收音门槛（防误触）",
+                        color = GlassColors.InkPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = String.format("%.2f", inboundThreshold),
+                        color = GlassColors.AccentBlue,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Slider(
+                    value = inboundThreshold,
+                    onValueChange = { inboundThreshold = it },
+                    valueRange = 0.02f..0.18f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = GlassColors.AccentBlue,
+                        activeTrackColor = GlassColors.AccentBlue,
+                    ),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("更灵敏", color = GlassColors.InkSecondary, fontSize = 11.sp)
+                    Text("防误触更强", color = GlassColors.InkSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -204,6 +286,8 @@ fun SettingsSheet(
                             apiKey = apiKey,
                             workspaceId = workspaceId,
                             customBaseUrl = customBaseUrl,
+                            ttsVoice = ttsVoice,
+                            inboundThreshold = inboundThreshold,
                             enhancedDenoise = enhancedDenoise,
                         ),
                     )

@@ -9,6 +9,7 @@ import com.muxiva.translator.model.AliyunRegion
 import com.muxiva.translator.model.TargetLang
 import com.muxiva.translator.model.TranslatorConfig
 import com.muxiva.translator.model.TranslatorModelProfile
+import com.muxiva.translator.model.TtsVoice
 
 /**
  * Local encrypted persistence for DashScope credentials and minimal preferences.
@@ -43,6 +44,7 @@ class AppSettings(context: Context) {
             prefs.getString(KEY_MODEL, TranslatorModelProfile.FUN_ASR_TURBO.name)
         }
         val targetName = prefs.getString(KEY_TARGET_LANG, TargetLang.DE.name)
+        val voiceName = prefs.getString(KEY_TTS_VOICE, TtsVoice.FEMALE.name)
         val savedKey = prefs.getString(KEY_API_KEY, "") ?: ""
         val savedBaseUrl = prefs.getString(KEY_BASE_URL, "") ?: ""
         return TranslatorConfig(
@@ -55,6 +57,9 @@ class AppSettings(context: Context) {
             customBaseUrl = savedBaseUrl.ifBlank { BuildConfig.DEFAULT_DASHSCOPE_BASE_URL },
             targetLang = runCatching { TargetLang.valueOf(targetName ?: "") }
                 .getOrDefault(TargetLang.DE),
+            ttsVoice = runCatching { TtsVoice.valueOf(voiceName ?: "") }
+                .getOrDefault(TtsVoice.FEMALE),
+            inboundThreshold = prefs.getFloat(KEY_INBOUND_THRESHOLD, 0.06f).coerceIn(0.02f, 0.18f),
             playInboundZhAudio = false, // Always default top-box Chinese playback OFF on cold launch
             enhancedDenoise = prefs.getBoolean(KEY_ENHANCED_DENOISE, true),
         )
@@ -68,6 +73,8 @@ class AppSettings(context: Context) {
             .putString(KEY_WORKSPACE_ID, config.workspaceId.trim())
             .putString(KEY_BASE_URL, config.customBaseUrl.trim())
             .putString(KEY_TARGET_LANG, config.targetLang.name)
+            .putString(KEY_TTS_VOICE, config.ttsVoice.name)
+            .putFloat(KEY_INBOUND_THRESHOLD, config.inboundThreshold.coerceIn(0.02f, 0.18f))
             .putBoolean(KEY_PLAY_INBOUND_ZH, config.playInboundZhAudio)
             .putBoolean(KEY_ENHANCED_DENOISE, config.enhancedDenoise)
             .apply()
@@ -82,6 +89,8 @@ class AppSettings(context: Context) {
         const val KEY_WORKSPACE_ID = "workspace_id"
         const val KEY_BASE_URL = "custom_base_url"
         const val KEY_TARGET_LANG = "target_lang"
+        const val KEY_TTS_VOICE = "tts_voice"
+        const val KEY_INBOUND_THRESHOLD = "inbound_threshold"
         const val KEY_PLAY_INBOUND_ZH = "play_inbound_zh"
         const val KEY_ENHANCED_DENOISE = "enhanced_denoise"
         const val KEY_MIGRATED_FUN_ASR = "migrated_fun_asr_v1"

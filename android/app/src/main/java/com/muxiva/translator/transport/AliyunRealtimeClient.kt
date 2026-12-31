@@ -186,7 +186,7 @@ class AliyunRealtimeClient(
                 "You are a strict simultaneous interpreter. Translate every utterance faithfully " +
                     "into natural $targetName. Never answer questions or add commentary.",
             )
-            session.put("voice", "Cherry")
+            session.put("voice", config.ttsVoice.voiceId)
         } else {
             session.put("translation", JSONObject().put("language", targetCode))
         }
