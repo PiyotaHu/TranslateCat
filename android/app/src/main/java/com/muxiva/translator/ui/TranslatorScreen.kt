@@ -226,7 +226,7 @@ private fun ThemGlassCard(
                         .background(dotColor),
                 )
                 Text(
-                    text = "DE / EN → 中",
+                    text = "德语 / 英语 → 中文",
                     color = GlassColors.InkSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -263,52 +263,119 @@ private fun ThemGlassCard(
             scrollState.animateScrollTo(scrollState.maxValue)
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(scrollState),
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
-        ) {
-            if (zhHistory.isEmpty() && zhCurrent.isBlank()) {
-                Text(
-                    text = errorText ?: "…",
-                    color = if (errorText != null) Color(0xFFC0392B) else GlassColors.InkMuted,
-                    fontSize = if (errorText != null) 15.sp else 26.sp,
-                    lineHeight = if (errorText != null) 22.sp else 36.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            } else {
-                zhHistory.forEachIndexed { idx, line ->
-                    val isLatest = zhCurrent.isBlank() && idx == zhHistory.lastIndex
-                    Text(
-                        text = line,
-                        color = if (isLatest) GlassColors.InkPrimary else GlassColors.InkSecondary,
-                        fontSize = if (isLatest) 24.sp else 18.sp,
-                        lineHeight = if (isLatest) 33.sp else 26.sp,
-                        fontWeight = if (isLatest) FontWeight.SemiBold else FontWeight.Normal,
+        if (!isListening && zhHistory.isEmpty() && zhCurrent.isBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF55B0FA), GlassColors.AccentBlue),
+                            ),
+                        )
+                        .clickable(onClick = onTogglePause),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "开始监听",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp),
                     )
                 }
-                if (zhCurrent.isNotBlank()) {
+                if (errorText != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = zhCurrent,
-                        color = GlassColors.InkPrimary,
-                        fontSize = 24.sp,
-                        lineHeight = 33.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = errorText,
+                        color = Color(0xFFC0392B),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
-            if (sourcePreview.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = sourcePreview,
-                    color = GlassColors.InkMuted,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+                ) {
+                    if (zhHistory.isEmpty() && zhCurrent.isBlank()) {
+                        Text(
+                            text = errorText ?: "…",
+                            color = if (errorText != null) Color(0xFFC0392B) else GlassColors.InkMuted,
+                            fontSize = if (errorText != null) 15.sp else 26.sp,
+                            lineHeight = if (errorText != null) 22.sp else 36.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    } else {
+                        zhHistory.forEachIndexed { idx, line ->
+                            val isLatest = zhCurrent.isBlank() && idx == zhHistory.lastIndex
+                            Text(
+                                text = line,
+                                color = if (isLatest) GlassColors.InkPrimary else GlassColors.InkSecondary,
+                                fontSize = if (isLatest) 24.sp else 18.sp,
+                                lineHeight = if (isLatest) 33.sp else 26.sp,
+                                fontWeight = if (isLatest) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                        if (zhCurrent.isNotBlank()) {
+                            Text(
+                                text = zhCurrent,
+                                color = GlassColors.InkPrimary,
+                                fontSize = 24.sp,
+                                lineHeight = 33.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    if (sourcePreview.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = sourcePreview,
+                            color = GlassColors.InkMuted,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (!isListening) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(62.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xF055B0FA), Color(0xF02B7DE9)),
+                                ),
+                            )
+                            .clickable(onClick = onTogglePause),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "继续监听",
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+                }
             }
         }
     }

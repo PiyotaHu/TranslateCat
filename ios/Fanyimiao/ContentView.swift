@@ -3,6 +3,7 @@ import UIKit
 
 struct ContentView: View {
     @EnvironmentObject private var vm: TranslatorViewModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
     @State private var showOpenEye = false
 
@@ -42,7 +43,15 @@ struct ContentView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
         }
-        .onAppear { vm.requestPermissionAndStart() }
+        .onAppear {
+            vm.requestPermissionAndStart()
+            MicHaptics.prepare()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                vm.pauseForBackground()
+            }
+        }
         .preferredColorScheme(.light)
         .sheet(isPresented: $showSettings) {
             SettingsView()
@@ -52,6 +61,8 @@ struct ContentView: View {
         }
     }
 }
+
+
 
 private struct ThemGlassCard: View {
     @EnvironmentObject private var vm: TranslatorViewModel
@@ -63,7 +74,7 @@ private struct ThemGlassCard: View {
                     Circle()
                         .fill(vm.isListeningThem ? Color(hex: 0x2B7DE9) : Color(hex: 0x274B74).opacity(0.4))
                         .frame(width: 8, height: 8)
-                    Text("DE / EN → 中")
+                    Text("德语 / 英语 → 中文")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Color(hex: 0x18365A).opacity(0.75))
                 }
@@ -79,44 +90,108 @@ private struct ThemGlassCard: View {
                 }
             }
 
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if vm.themZhHistory.isEmpty && vm.themZhCurrent.isEmpty {
-                            Text(vm.connectionError ?? "…")
-                                .font(.system(size: vm.connectionError == nil ? 26 : 15, weight: .semibold))
-                                .foregroundStyle(vm.connectionError == nil ? Color(hex: 0x274B74).opacity(0.45) : Color(hex: 0xC0392B))
-                        } else {
-                            ForEach(Array(vm.themZhHistory.enumerated()), id: \.offset) { idx, line in
-                                let isLatest = vm.themZhCurrent.isEmpty && idx == vm.themZhHistory.count - 1
-                                Text(line)
-                                    .font(.system(size: isLatest ? 24 : 18, weight: isLatest ? .semibold : .regular))
-                                    .foregroundStyle(isLatest ? Color(hex: 0x0F1E33) : Color(hex: 0x18365A).opacity(0.62))
-                            }
-                            if !vm.themZhCurrent.isEmpty {
-                                Text(vm.themZhCurrent)
-                                    .font(.system(size: 24, weight: .semibold))
-                                    .foregroundStyle(Color(hex: 0x0F1E33))
-                            }
-                        }
-                        if !vm.themSourcePreview.isEmpty {
-                            Text(vm.themSourcePreview)
-                                .font(.system(size: 13))
-                                .foregroundStyle(Color(hex: 0x274B74).opacity(0.5))
-                                .lineLimit(2)
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
+            if !vm.isListeningThem && vm.themZhHistory.isEmpty && vm.themZhCurrent.isEmpty {
+                VStack {
+                    Spacer()
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        vm.toggleListenThem()
+                    } label: {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(hex: 0x55B0FA), Color(hex: 0x2B7DE9)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 68, height: 68)
+                            .shadow(color: Color(hex: 0x2B7DE9).opacity(0.42), radius: 14, y: 6)
+                            .overlay(
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 28, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 2)
+                            )
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("开始监听")
+                    if let err = vm.connectionError {
+                        Text(err)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color(hex: 0xC0392B))
+                            .padding(.top, 10)
+                    }
+                    Spacer()
                 }
-                .onChange(of: vm.themZhHistory.count) { _, _ in
-                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ZStack {
+                    ScrollViewReader { proxy in
+                        ScrollView(showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if vm.themZhHistory.isEmpty && vm.themZhCurrent.isEmpty {
+                                    Text(vm.connectionError ?? "…")
+                                        .font(.system(size: vm.connectionError == nil ? 26 : 15, weight: .semibold))
+                                        .foregroundStyle(vm.connectionError == nil ? Color(hex: 0x274B74).opacity(0.45) : Color(hex: 0xC0392B))
+                                } else {
+                                    ForEach(Array(vm.themZhHistory.enumerated()), id: \.offset) { idx, line in
+                                        let isLatest = vm.themZhCurrent.isEmpty && idx == vm.themZhHistory.count - 1
+                                        Text(line)
+                                            .font(.system(size: isLatest ? 24 : 18, weight: isLatest ? .semibold : .regular))
+                                            .foregroundStyle(isLatest ? Color(hex: 0x0F1E33) : Color(hex: 0x18365A).opacity(0.62))
+                                    }
+                                    if !vm.themZhCurrent.isEmpty {
+                                        Text(vm.themZhCurrent)
+                                            .font(.system(size: 24, weight: .semibold))
+                                            .foregroundStyle(Color(hex: 0x0F1E33))
+                                    }
+                                }
+                                if !vm.themSourcePreview.isEmpty {
+                                    Text(vm.themSourcePreview)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Color(hex: 0x274B74).opacity(0.5))
+                                        .lineLimit(2)
+                                }
+                                Color.clear.frame(height: 1).id("bottom")
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .onChange(of: vm.themZhHistory.count) { _, _ in
+                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        }
+                        .onChange(of: vm.themZhCurrent) { _, _ in
+                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        }
+                    }
+
+                    // Show translucent center Play button whenever paused even if prior lines exist
+                    if !vm.isListeningThem {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            vm.toggleListenThem()
+                        } label: {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color(hex: 0x55B0FA).opacity(0.95), Color(hex: 0x2B7DE9).opacity(0.95)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 62, height: 62)
+                                .shadow(color: Color(hex: 0x2B7DE9).opacity(0.40), radius: 14, y: 6)
+                                .overlay(
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 25, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .offset(x: 2)
+                                )
+                        }
+                        .accessibilityLabel("继续监听")
+                    }
                 }
-                .onChange(of: vm.themZhCurrent) { _, _ in
-                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(22)
         .modifier(LiquidGlassCard())
@@ -222,13 +297,13 @@ private struct MeGlassCard: View {
                                 .onChanged { _ in
                                     if !isPressing {
                                         isPressing = true
-                                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                        MicHaptics.press()
                                         vm.onPressSpeakMe()
                                     }
                                 }
                                 .onEnded { _ in
                                     isPressing = false
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    MicHaptics.release()
                                     vm.onReleaseSpeakMe()
                                 }
                         )
@@ -307,6 +382,8 @@ private struct CircleGlassButton: View {
         }
     }
 }
+
+
 
 private struct LiquidGlassCard: ViewModifier {
     private let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
@@ -482,5 +559,26 @@ struct PeekingCatView: View {
             UIImpactFeedbackGenerator(style: .soft).impactOccurred()
             tapAt = Date().timeIntervalSinceReferenceDate
         }
+    }
+}
+
+/// Pre-warmed Taptic Engine generators for <3 ms zero-lag press & release haptics.
+private enum MicHaptics {
+    private static let pressGen = UIImpactFeedbackGenerator(style: .medium)
+    private static let releaseGen = UIImpactFeedbackGenerator(style: .light)
+
+    static func prepare() {
+        pressGen.prepare()
+        releaseGen.prepare()
+    }
+
+    static func press() {
+        pressGen.impactOccurred()
+        pressGen.prepare()
+    }
+
+    static func release() {
+        releaseGen.impactOccurred()
+        releaseGen.prepare()
     }
 }

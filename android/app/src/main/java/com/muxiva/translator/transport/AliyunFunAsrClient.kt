@@ -262,7 +262,10 @@ class AliyunFunAsrClient(
                 asrConnecting = false
                 asrSocket = null
                 val msg = header.optString("error_message", "识别任务失败")
-                if (!manuallyClosed) {
+                val lower = msg.lowercase()
+                // DashScope closes idle ASR tasks after ~23s of silence; reconnect silently next speech!
+                val isIdleTimeout = lower.contains("timeout") || lower.contains("idle") || lower.contains("finish-task")
+                if (!manuallyClosed && !isIdleTimeout) {
                     callbacks.onError("ASR 错误：$msg")
                 }
             }

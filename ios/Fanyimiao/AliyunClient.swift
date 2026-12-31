@@ -199,8 +199,12 @@ final class AliyunClient {
             asrReady = false
             asrConnecting = false
             asrTask = nil
-            if !manuallyClosed {
-                delegate?.onError("ASR 错误：\(header["error_message"] as? String ?? "识别失败")")
+            let errMsg = (header["error_message"] as? String) ?? "识别失败"
+            let lower = errMsg.lowercased()
+            // DashScope closes idle ASR tasks after ~23s of silence; reconnect silently next speech!
+            let isIdleTimeout = lower.contains("timeout") || lower.contains("idle") || lower.contains("finish-task")
+            if !manuallyClosed && !isIdleTimeout {
+                delegate?.onError("ASR 错误：\(errMsg)")
             }
         default:
             break

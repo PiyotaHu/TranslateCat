@@ -24,6 +24,13 @@ import com.muxiva.translator.ui.theme.MuxivaGlassTheme
 import com.muxiva.translator.viewmodel.TranslatorViewModel
 
 class MainActivity : ComponentActivity() {
+    private var activeVm: TranslatorViewModel? = null
+
+    override fun onStop() {
+        super.onStop()
+        activeVm?.pauseForOpenEye()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -31,6 +38,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MuxivaGlassTheme {
                 val vm: TranslatorViewModel = viewModel()
+                activeVm = vm
                 val state by vm.uiState.collectAsState()
                 var showSettings by remember { mutableStateOf(false) }
                 var showOpenEye by remember { mutableStateOf(false) }

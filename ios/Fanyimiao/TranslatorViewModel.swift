@@ -22,7 +22,7 @@ final class TranslatorViewModel: ObservableObject, AliyunTranslatorDelegate {
     private var inboundClient: AliyunClient?
     private var outboundClient: AliyunClient?
     private var activeDirection: Direction = .themToMe
-    private var userPausedThem = false
+    private var userPausedThem = true // Default top card OFF on cold launch until user taps Play
     private var echoGuardUntil = Date.distantPast
     private var releaseTask: Task<Void, Never>?
     private var guardTask: Task<Void, Never>?
@@ -49,12 +49,9 @@ final class TranslatorViewModel: ObservableObject, AliyunTranslatorDelegate {
     }
 
     func requestPermissionAndStart() {
-        AVAudioApplication.requestRecordPermission { [weak self] granted in
-            Task { @MainActor in
-                if granted && self?.config.isConfigured == true {
-                    self?.startListeningThem()
-                }
-            }
+        AVAudioApplication.requestRecordPermission { [weak self] _ in
+            // Stay paused by default on cold launch; user taps the prominent Play button to start.
+            _ = self
         }
     }
 
@@ -71,7 +68,7 @@ final class TranslatorViewModel: ObservableObject, AliyunTranslatorDelegate {
         connectionError = nil
         if needsReconnect {
             disconnectAll()
-            if newConfig.isConfigured {
+            if newConfig.isConfigured && !userPausedThem {
                 startListeningThem()
             }
         }
@@ -126,21 +123,23 @@ final class TranslatorViewModel: ObservableObject, AliyunTranslatorDelegate {
         startListeningThem()
     }
 
+    func pauseForBackground() {
+        releaseTask?.cancel()
+        guardTask?.cancel()
+        audio.stopCapture()
+        audio.flushPlayback()
+        isListeningThem = false
+        isSpeakingMe = false
+        audioLevel = 0
+        waveBars = Array(repeating: 0, count: 7)
+    }
+
     func onPressSpeakMe() {
         guard config.isConfigured else {
             connectionError = "请先在右上角设置中填写 API Key"
             return
         }
-        releaseTask?.cancel()
-        guardTask?.cancel()
-        audio.flushPlayback()
-        echoGuardUntil = .distantPast
-        activeDirection = .meToThem
-        if outboundClient == nil {
-            outboundClient = AliyunClient(config: config, direction: .meToThem, delegate: self)
-            outboundClient?.connect()
-        }
-        ensureCapture()
+        // Frame-0 instant visual state so ripples & mic scale NEVER wait for audio hardware!
         isSpeakingMe = true
         isListeningThem = false
         meTranslatedText = ""
@@ -149,6 +148,19 @@ final class TranslatorViewModel: ObservableObject, AliyunTranslatorDelegate {
         wavFlushTask?.cancel()
         canReplayLastOutbound = false
         connectionError = nil
+
+        releaseTask?.cancel()
+        guardTask?.cancel()
+        audio.flushPlayback()
+        echoGuardUntil = .distantPast
+        activeDirection = .meToThem
+        ensureCapture()
+        if outboundClient == nil {
+            outboundClient = AliyunClient(config: config, direction: .meToThem, delegate: self)
+            outboundClient?.connect()
+        } else if outboundClient?.isConnected == false {
+            outboundClient?.connect()
+        }
     }
 
     func onReleaseSpeakMe() {

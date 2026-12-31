@@ -50,7 +50,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
     private var outboundEndGuardJob: Job? = null
     private var pttReleaseJob: Job? = null
     private var wavSaveJob: Job? = null
-    private var userPausedThem = false
+    private var userPausedThem = true // Default top card OFF on cold launch until user taps Play
     private var hasPermission = false
 
     // Local 3-turn WAV cache for instant zero-cost replay of what I just said
@@ -76,9 +76,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun onMicPermissionChanged(granted: Boolean) {
         hasPermission = granted
-        if (granted && _uiState.value.config.isConfigured) {
-            startListeningThem()
-        }
+        // Stay paused by default on cold launch until user taps the center Play button.
     }
 
     fun saveConfig(newConfig: TranslatorConfig) {
@@ -98,7 +96,7 @@ class TranslatorViewModel(application: Application) : AndroidViewModel(applicati
 
         if (needsReconnect) {
             disconnectAll()
-            if (hasPermission && newConfig.isConfigured) {
+            if (hasPermission && newConfig.isConfigured && !userPausedThem) {
                 startListeningThem()
             }
         }

@@ -9,6 +9,7 @@ final class AudioEngine {
     private let playbackEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
     private let denoiser = AudioDenoiser(sampleRate: 16_000)
+    private let audioQueue = DispatchQueue(label: "fanyimiao.audio.lifecycle", qos: .userInteractive)
 
     private var converter: AVAudioConverter?
     private let targetCaptureFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
@@ -34,77 +35,96 @@ final class AudioEngine {
     }
 
     func startCapture(onChunk: @escaping (Data, Float) -> Void, onError: @escaping (String) -> Void) {
-        guard !isCapturing else { return }
-        denoiser.reset()
-
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
-            try session.setActive(true)
-        } catch {
-            onError("音频会话启动失败：\(error.localizedDescription)")
-            return
-        }
-
-        let inputNode = captureEngine.inputNode
-        try? inputNode.setVoiceProcessingEnabled(true) // Apple hardware AEC + NS + AGC
-        let hwFormat = inputNode.outputFormat(forBus: 0)
-        converter = AVAudioConverter(from: hwFormat, to: targetCaptureFormat)
-
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
-            guard let self, let converter = self.converter else { return }
-            let ratio = 16_000.0 / hwFormat.sampleRate
-            let outFrames = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
-            guard let converted = AVAudioPCMBuffer(pcmFormat: self.targetCaptureFormat, frameCapacity: outFrames) else { return }
-            var error: NSError?
-            var provided = false
-            converter.convert(to: converted, error: &error) { _, outStatus in
-                if provided {
-                    outStatus.pointee = .noDataNow
-                    return nil
-                }
-                provided = true
-                outStatus.pointee = .haveData
-                return buffer
-            }
-            guard error == nil, let ptr = converted.int16ChannelData?[0] else { return }
-            let count = Int(converted.frameLength)
-            let incoming = Array(UnsafeBufferPointer(start: ptr, count: count))
-
+        audioQueue.async { [weak self] in
+            guard let self else { return }
             self.lock.lock()
-            self.chunkBuffer.append(contentsOf: incoming)
-            var readyChunks = [[Int16]]()
-            while self.chunkBuffer.count >= self.chunkSamples {
-                readyChunks.append(Array(self.chunkBuffer.prefix(self.chunkSamples)))
-                self.chunkBuffer.removeFirst(self.chunkSamples)
-            }
+            let already = self.isCapturing
+            if !already { self.isCapturing = true }
             self.lock.unlock()
+            guard !already else { return }
 
-            for var chunk in readyChunks {
-                let level = self.denoiser.process(samples: &chunk, enabled: self.denoiseEnabled)
-                let data = chunk.withUnsafeBytes { Data($0) }
-                onChunk(data, level)
+            self.denoiser.reset()
+
+            let session = AVAudioSession.sharedInstance()
+            do {
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+                try session.setActive(true)
+            } catch {
+                self.lock.lock(); self.isCapturing = false; self.lock.unlock()
+                onError("音频会话启动失败：\(error.localizedDescription)")
+                return
             }
-        }
 
-        do {
-            captureEngine.prepare()
-            try captureEngine.start()
-            isCapturing = true
-        } catch {
+            let inputNode = self.captureEngine.inputNode
+            try? inputNode.setVoiceProcessingEnabled(true) // Apple hardware AEC + NS + AGC
+            let hwFormat = inputNode.outputFormat(forBus: 0)
+            guard hwFormat.sampleRate > 0 else {
+                self.lock.lock(); self.isCapturing = false; self.lock.unlock()
+                onError("麦克风格式不可用")
+                return
+            }
+            self.converter = AVAudioConverter(from: hwFormat, to: self.targetCaptureFormat)
             inputNode.removeTap(onBus: 0)
-            onError("麦克风启动失败：\(error.localizedDescription)")
+
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
+                guard let self, let converter = self.converter else { return }
+                let ratio = 16_000.0 / hwFormat.sampleRate
+                let outFrames = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+                guard let converted = AVAudioPCMBuffer(pcmFormat: self.targetCaptureFormat, frameCapacity: outFrames) else { return }
+                var error: NSError?
+                var provided = false
+                converter.convert(to: converted, error: &error) { _, outStatus in
+                    if provided {
+                        outStatus.pointee = .noDataNow
+                        return nil
+                    }
+                    provided = true
+                    outStatus.pointee = .haveData
+                    return buffer
+                }
+                guard error == nil, let ptr = converted.int16ChannelData?[0] else { return }
+                let count = Int(converted.frameLength)
+                let incoming = Array(UnsafeBufferPointer(start: ptr, count: count))
+
+                self.lock.lock()
+                self.chunkBuffer.append(contentsOf: incoming)
+                var readyChunks = [[Int16]]()
+                while self.chunkBuffer.count >= self.chunkSamples {
+                    readyChunks.append(Array(self.chunkBuffer.prefix(self.chunkSamples)))
+                    self.chunkBuffer.removeFirst(self.chunkSamples)
+                }
+                self.lock.unlock()
+
+                for var chunk in readyChunks {
+                    let level = self.denoiser.process(samples: &chunk, enabled: self.denoiseEnabled)
+                    let data = chunk.withUnsafeBytes { Data($0) }
+                    onChunk(data, level)
+                }
+            }
+
+            do {
+                self.captureEngine.prepare()
+                try self.captureEngine.start()
+            } catch {
+                inputNode.removeTap(onBus: 0)
+                self.lock.lock(); self.isCapturing = false; self.lock.unlock()
+                onError("麦克风启动失败：\(error.localizedDescription)")
+            }
         }
     }
 
     func stopCapture() {
-        guard isCapturing else { return }
-        captureEngine.inputNode.removeTap(onBus: 0)
-        captureEngine.stop()
-        lock.lock()
-        chunkBuffer.removeAll()
-        lock.unlock()
-        isCapturing = false
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let wasCapturing = self.isCapturing
+            self.isCapturing = false
+            self.chunkBuffer.removeAll()
+            self.lock.unlock()
+            guard wasCapturing else { return }
+            self.captureEngine.inputNode.removeTap(onBus: 0)
+            self.captureEngine.stop()
+        }
     }
 
     func writePcm24k(_ data: Data) {
