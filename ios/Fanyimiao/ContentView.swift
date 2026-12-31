@@ -6,6 +6,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
     @State private var showOpenEye = false
+    @AppStorage("has_seen_quick_guide") private var hasSeenQuickGuide = false
 
     var body: some View {
         ZStack {
@@ -42,6 +43,16 @@ struct ContentView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+
+            if !hasSeenQuickGuide {
+                QuickGuideOverlay {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        hasSeenQuickGuide = true
+                    }
+                }
+                .zIndex(10)
+                .transition(.opacity)
+            }
         }
         .onAppear {
             vm.requestPermissionAndStart()
@@ -58,6 +69,100 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $showOpenEye, onDismiss: { vm.resumeAfterOpenEye() }) {
             OpenEyeView()
+        }
+    }
+}
+
+private struct QuickGuideOverlay: View {
+    let onDismiss: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color(hex: 0x0F223A).opacity(0.32)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onDismiss)
+
+            VStack(alignment: .leading, spacing: 18) {
+                Text("快速上手")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(Color(hex: 0x102845))
+                    .frame(maxWidth: .infinity, alignment: .center)
+
+                VStack(alignment: .leading, spacing: 14) {
+                    GuideRow(
+                        icon: "play.fill",
+                        tint: Color(hex: 0x2B7DE9),
+                        title: "顶部播放键",
+                        detail: "点开开始收听对方说话并翻译，不用时暂停"
+                    )
+                    GuideRow(
+                        icon: "mic.fill",
+                        tint: Color(hex: 0x2068CC),
+                        title: "底部麦克风",
+                        detail: "按住说中文，松开自动翻译并播报"
+                    )
+                    GuideRow(
+                        icon: "eye.fill",
+                        tint: Color(hex: 0x3B8AEF),
+                        title: "右上开眼模式",
+                        detail: "对准路牌、菜单或屏幕实时翻译，支持横屏与定格"
+                    )
+                }
+
+                Button(action: onDismiss) {
+                    Text("知道了")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color(hex: 0x2B7DE9), in: Capsule())
+                }
+                .padding(.top, 2)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 24)
+            .frame(maxWidth: 320)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .background(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.82), Color(hex: 0xEAF3FF).opacity(0.76)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .stroke(.white.opacity(0.85), lineWidth: 1.2)
+            )
+            .shadow(color: Color(hex: 0x102845).opacity(0.18), radius: 24, y: 10)
+            .padding(.horizontal, 24)
+        }
+    }
+}
+
+private struct GuideRow: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(tint, in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(hex: 0x102845))
+                Text(detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(hex: 0x274B74).opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import android.content.Context
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,7 +54,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +64,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,6 +94,9 @@ fun TranslatorScreen(
     onOpenSettings: () -> Unit,
 ) {
     val hazeState = remember { HazeState() }
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("fanyimiao_ui", Context.MODE_PRIVATE) }
+    var showQuickGuide by remember { mutableStateOf(!prefs.getBoolean("has_seen_quick_guide", false)) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Real-time blur source layer
@@ -182,6 +190,139 @@ fun TranslatorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
+            )
+        }
+
+        if (showQuickGuide) {
+            QuickGuideOverlay(
+                onDismiss = {
+                    prefs.edit().putBoolean("has_seen_quick_guide", true).apply()
+                    showQuickGuide = false
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickGuideOverlay(onDismiss: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x520F223A))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .fillMaxWidth()
+                .shadow(20.dp, RoundedCornerShape(26.dp), ambientColor = Color(0x2E102845), spotColor = Color(0x2E102845))
+                .clip(RoundedCornerShape(26.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xF0FFFFFF), Color(0xE8EAF3FF)),
+                    ),
+                )
+                .border(1.2.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(26.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(horizontal = 22.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Text(
+                text = "快速上手",
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF102845),
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                GuideRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    tint = GlassColors.AccentBlue,
+                    title = "顶部播放键",
+                    detail = "点开开始收听对方说话并翻译，不用时暂停",
+                )
+                GuideRow(
+                    icon = Icons.Rounded.Mic,
+                    tint = Color(0xFF2068CC),
+                    title = "底部麦克风",
+                    detail = "按住说中文，松开自动翻译并播报",
+                )
+                GuideRow(
+                    icon = Icons.Rounded.Visibility,
+                    tint = Color(0xFF3B8AEF),
+                    title = "右上开眼模式",
+                    detail = "对准路牌、菜单或屏幕实时翻译，支持横屏与定格",
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(GlassColors.AccentBlue)
+                    .clickable(onClick = onDismiss)
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "知道了",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideRow(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    detail: String,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(tint),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF102845),
+            )
+            Text(
+                text = detail,
+                fontSize = 13.sp,
+                color = Color(0xD9274B74),
+                lineHeight = 18.sp,
             )
         }
     }

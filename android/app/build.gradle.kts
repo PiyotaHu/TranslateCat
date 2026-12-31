@@ -26,8 +26,8 @@ android {
         applicationId = "com.muxiva.translator"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "0.6.5"
+        versionCode = 31
+        versionName = "0.6.6"
 
         buildConfigField("String", "DEFAULT_DASHSCOPE_API_KEY", "\"$defaultApiKey\"")
         buildConfigField("String", "DEFAULT_DASHSCOPE_BASE_URL", "\"$defaultBaseUrl\"")
